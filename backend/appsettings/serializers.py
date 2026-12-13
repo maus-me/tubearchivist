@@ -21,10 +21,16 @@ class AppConfigSubSerializer(
 ):
     """serialize app config subscriptions"""
 
-    channel_size = serializers.IntegerField(required=False)
-    live_channel_size = serializers.IntegerField(required=False)
-    shorts_channel_size = serializers.IntegerField(required=False)
+    channel_size = serializers.IntegerField(required=False, allow_null=True)
+    live_channel_size = serializers.IntegerField(
+        required=False, allow_null=True
+    )
+    shorts_channel_size = serializers.IntegerField(
+        required=False, allow_null=True
+    )
+    playlist_size = serializers.IntegerField(required=False, allow_null=True)
     auto_start = serializers.BooleanField(required=False)
+    extract_flat = serializers.BooleanField(required=False)
 
 
 class AppConfigDownloadsSerializer(
@@ -38,18 +44,18 @@ class AppConfigDownloadsSerializer(
     format = serializers.CharField(allow_null=True)
     format_sort = serializers.CharField(allow_null=True)
     add_metadata = serializers.BooleanField()
-    add_thumbnail = serializers.BooleanField()
     subtitle = serializers.CharField(allow_null=True)
     subtitle_source = serializers.ChoiceField(
         choices=["auto", "user"], allow_null=True
     )
+    enable_trickplay = serializers.BooleanField()
     subtitle_index = serializers.BooleanField()
     comment_max = serializers.CharField(allow_null=True)
     comment_sort = serializers.ChoiceField(
         choices=["top", "new"], allow_null=True
     )
     cookie_import = serializers.BooleanField()
-    potoken = serializers.BooleanField()
+    pot_provider_url = serializers.CharField(allow_null=True)
     throttledratelimit = serializers.IntegerField(allow_null=True)
     extractor_lang = serializers.CharField(allow_null=True)
     integrate_ryd = serializers.BooleanField()
@@ -88,10 +94,18 @@ class CookieUpdateSerializer(serializers.Serializer):
     cookie = serializers.CharField()
 
 
-class PoTokenSerializer(serializers.Serializer):
-    """serialize PO token"""
+class RescanFileSystemConfig(serializers.Serializer):
+    """serialize rescan filesystem config"""
 
-    potoken = serializers.CharField()
+    ignore_error = serializers.BooleanField()
+    prefer_local = serializers.BooleanField()
+
+
+class ManualImportConfig(serializers.Serializer):
+    """serialize for manual import task"""
+
+    ignore_error = serializers.BooleanField()
+    prefer_local = serializers.BooleanField()
 
 
 class SnapshotItemSerializer(serializers.Serializer):
@@ -130,4 +144,4 @@ class SnapshotRestoreResponseSerializer(serializers.Serializer):
 class TokenResponseSerializer(serializers.Serializer):
     """serialize token response"""
 
-    token = serializers.CharField()
+    token = serializers.CharField(allow_null=True)

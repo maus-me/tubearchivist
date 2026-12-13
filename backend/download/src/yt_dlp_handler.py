@@ -16,12 +16,13 @@ from common.src.env_settings import EnvironmentSettings
 from common.src.es_connect import ElasticWrap, IndexPaginate
 from common.src.helper import (
     get_channel_overwrites,
+    get_playlists,
     ignore_filelist,
     rand_sleep,
 )
 from common.src.ta_redis import RedisQueue
+from common.src.urlparser import ParsedURLType
 from download.src.queue import PendingList
-from download.src.subscriptions import PlaylistSubscription
 from download.src.yt_dlp_base import YtWrap
 from playlist.src.index import YoutubePlaylist
 from video.src.comments import CommentList
@@ -39,7 +40,7 @@ class DownloaderBase:
     PLAYLIST_QUICK = "download:playlist:quick"
     VIDEO_QUEUE = "download:video"
 
-    def __init__(self, task):
+    def __init__(self, task=None):
         self.task = task
         self.config = AppConfig().config
         self.channel_overwrites = get_channel_overwrites()
@@ -187,33 +188,13 @@ class VideoDownloader(DownloaderBase):
         postprocessors = []
 
         if self.config["downloads"]["add_metadata"]:
+            # full metadata is added in DownloadPostProcess
             postprocessors.append(
                 {
                     "key": "FFmpegMetadata",
                     "add_chapters": True,
-                    "add_metadata": True,
                 }
             )
-            postprocessors.append(
-                {
-                    "key": "MetadataFromField",
-                    "formats": [
-                        "%(title)s:%(meta_title)s",
-                        "%(uploader)s:%(meta_artist)s",
-                        ":(?P<album>)",
-                    ],
-                    "when": "pre_process",
-                }
-            )
-
-        if self.config["downloads"]["add_thumbnail"]:
-            postprocessors.append(
-                {
-                    "key": "EmbedThumbnail",
-                    "already_have_thumbnail": True,
-                }
-            )
-            self.obs["writethumbnail"] = True
 
         self.obs["postprocessors"] = postprocessors
 
@@ -251,24 +232,18 @@ class VideoDownloader(DownloaderBase):
 
     def move_to_archive(self, vid_dict):
         """move downloaded video from cache to archive"""
-        host_uid = EnvironmentSettings.HOST_UID
-        host_gid = EnvironmentSettings.HOST_GID
         # make folder
         folder = os.path.join(
             self.MEDIA_DIR, vid_dict["channel"]["channel_id"]
         )
         if not os.path.exists(folder):
             os.makedirs(folder)
-            if host_uid and host_gid:
-                os.chown(folder, host_uid, host_gid)
+
         # move media file
         media_file = vid_dict["youtube_id"] + ".mp4"
         old_path = os.path.join(self.CACHE_DIR, "download", media_file)
         new_path = os.path.join(self.MEDIA_DIR, vid_dict["media_url"])
-        # move media file and fix permission
         shutil.move(old_path, new_path, copy_function=shutil.copyfile)
-        if host_uid and host_gid:
-            os.chown(new_path, host_uid, host_gid)
 
     @staticmethod
     def _delete_from_pending(youtube_id):
@@ -302,6 +277,9 @@ class DownloadPostProcess(DownloaderBase):
         self.refresh_playlist()
         self.match_videos()
         self.get_comments()
+        self.embed_metadata()
+
+        RedisQueue(self.VIDEO_QUEUE).clear()
 
     def auto_delete_all(self):
         """handle auto delete"""
@@ -311,8 +289,19 @@ class DownloadPostProcess(DownloaderBase):
 
         print(f"auto delete older than {autodelete_days} days")
         now_lte = str(self.now - autodelete_days * 24 * 60 * 60)
+        channel_overwrite = "channel.channel_overwrites.autodelete_days"
         data = {
-            "query": {"range": {"player.watched_date": {"lte": now_lte}}},
+            "query": {
+                "bool": {
+                    "must": [
+                        {"range": {"player.watched_date": {"lte": now_lte}}},
+                        {"term": {"player.watched": True}},
+                    ],
+                    "must_not": [
+                        {"exists": {"field": channel_overwrite}},
+                    ],
+                }
+            },
             "sort": [{"player.watched_date": {"order": "asc"}}],
         }
         self._auto_delete_watched(data)
@@ -322,11 +311,15 @@ class DownloadPostProcess(DownloaderBase):
         for channel_id, value in self.channel_overwrites.items():
             if "autodelete_days" in value:
                 autodelete_days = value.get("autodelete_days")
+                if autodelete_days is None:
+                    continue
+
                 print(f"{channel_id}: delete older than {autodelete_days}d")
                 now_lte = str(self.now - autodelete_days * 24 * 60 * 60)
                 must_list = [
                     {"range": {"player.watched_date": {"lte": now_lte}}},
                     {"term": {"channel.channel_id": {"value": channel_id}}},
+                    {"term": {"player.watched": True}},
                 ]
                 data = {
                     "query": {"bool": {"must": must_list}},
@@ -335,7 +328,7 @@ class DownloadPostProcess(DownloaderBase):
                 self._auto_delete_watched(data)
 
     @staticmethod
-    def _auto_delete_watched(data):
+    def _auto_delete_watched(data) -> None:
         """delete watched videos after x days"""
         to_delete = IndexPaginate("ta_video", data).get_results()
         if not to_delete:
@@ -347,10 +340,20 @@ class DownloadPostProcess(DownloaderBase):
             YoutubeVideo(youtube_id).delete_media_file()
 
         print("add deleted to ignore list")
-        vids = [{"type": "video", "url": i["youtube_id"]} for i in to_delete]
-        pending = PendingList(youtube_ids=vids)
-        pending.parse_url_list()
-        _ = pending.add_to_pending(status="ignore")
+
+        parsed_ids: list[ParsedURLType] = []
+
+        for video_item in to_delete:
+            vid_type = getattr(VideoTypeEnum, video_item["vid_type"].upper())
+            parsed_ids.append(
+                {
+                    "type": "video",
+                    "url": video_item["youtube_id"],
+                    "vid_type": vid_type,
+                }
+            )
+
+        PendingList(youtube_ids=parsed_ids).parse_url_list(status="ignore")
 
     def refresh_playlist(self) -> None:
         """match videos with playlists"""
@@ -363,8 +366,22 @@ class DownloadPostProcess(DownloaderBase):
             if not playlist_id or not idx or not total:
                 break
 
-            playlist = YoutubePlaylist(playlist_id)
-            playlist.update_playlist(skip_on_empty=True)
+            try:
+                playlist = YoutubePlaylist(playlist_id)
+                playlist.update_playlist(skip_on_empty=True)
+                if not playlist.json_data:
+                    raise ValueError("no json data extracted for playlist")
+
+            except ValueError as err:
+                message = [
+                    f"{playlist_id}: skip failed playlist import",
+                    str(err),
+                ]
+                print(message)
+                if self.task:
+                    self.task.send_progress(message)
+
+                continue
 
             if not self.task:
                 continue
@@ -391,8 +408,8 @@ class DownloadPostProcess(DownloaderBase):
 
     def _add_playlist_sub(self):
         """add subscribed playlists to refresh"""
-        subs = PlaylistSubscription().get_playlists()
-        to_add = [i["playlist_id"] for i in subs]
+        playlists = get_playlists(subscribed_only=True, source=["playlist_id"])
+        to_add = [i["playlist_id"] for i in playlists]
         RedisQueue(self.PLAYLIST_QUEUE).add_list(to_add)
 
     def _add_channel_playlists(self):
@@ -405,8 +422,12 @@ class DownloadPostProcess(DownloaderBase):
 
             channel = YoutubeChannel(channel_id)
             channel.get_from_es()
+            if not channel.json_data:
+                print(f"{channel_id}: skip failed channel import")
+                continue
+
             overwrites = channel.get_overwrites()
-            if "index_playlists" in overwrites:
+            if overwrites.get("index_playlists"):
                 channel.get_all_playlists()
                 to_add = [i[0] for i in channel.all_playlists]
                 RedisQueue(self.PLAYLIST_QUEUE).add_list(to_add)
@@ -436,8 +457,13 @@ class DownloadPostProcess(DownloaderBase):
 
             playlist = YoutubePlaylist(playlist_id)
             playlist.get_from_es()
+            if not playlist.json_data:
+                print(f"{playlist_id}: skip failed playlist import")
+                continue
+
             playlist.add_vids_to_playlist()
             playlist.remove_vids_from_playlist()
+            playlist.match_local()
 
             if not self.task:
                 continue
@@ -454,6 +480,26 @@ class DownloadPostProcess(DownloaderBase):
         video_queue = RedisQueue(self.VIDEO_QUEUE)
         comment_list = CommentList(task=self.task)
         comment_list.add(video_ids=video_queue.get_all())
-
-        video_queue.clear()
         comment_list.index()
+
+    def embed_metadata(self):
+        """embed metadata in media file"""
+        if not self.config["downloads"].get("add_metadata"):
+            return
+
+        queue = RedisQueue(self.VIDEO_QUEUE)
+        total = queue.max_score()
+        video_ids = queue.get_all()
+
+        for idx, youtube_id in enumerate(video_ids):
+            YoutubeVideo(youtube_id).embed_metadata()
+
+            if not self.task:
+                continue
+
+            message = [
+                "Post Processing Videos.",
+                f"Embed metadata: - {idx}/{total}",
+            ]
+            progress = idx / total
+            self.task.send_progress(message, progress=progress)

@@ -17,9 +17,9 @@ import updateCookie from '../api/actions/updateCookie';
 import loadCookie, { CookieStateType } from '../api/loader/loadCookie';
 import deleteCookie from '../api/actions/deleteCookie';
 import validateCookie from '../api/actions/validateCookie';
-import deletePoToken from '../api/actions/deletePoToken';
-import updatePoToken from '../api/actions/updatePoToken';
+import { useAppSettingsStore } from '../stores/AppSettingsStore';
 import { useUserConfigStore } from '../stores/UserConfigStore';
+import MembershipAppsettings from '../components/MembershipAppsettings';
 
 type SettingsApplicationReponses = {
   snapshots?: SnapshotListType;
@@ -30,8 +30,10 @@ type SettingsApplicationReponses = {
 
 const SettingsApplication = () => {
   const { userConfig } = useUserConfigStore();
+  const setAppSettingsConfig = useAppSettingsStore(state => state.setAppSettingsConfig);
   const [response, setResponse] = useState<SettingsApplicationReponses>();
   const [refresh, setRefresh] = useState(false);
+  const [visibleSnapshotCount, setVisibleSnapshotCount] = useState(10);
 
   const snapshots = response?.snapshots;
   const appSettingsConfig = response?.appSettingsConfig;
@@ -41,7 +43,9 @@ const SettingsApplication = () => {
   const [videoPageSize, setVideoPageSize] = useState<number | null>(null);
   const [livePageSize, setLivePageSize] = useState<number | null>(null);
   const [shortPageSize, setShortPageSize] = useState<number | null>(null);
+  const [playlistPageSize, setPlaylistPageSize] = useState<number | null>(null);
   const [isAutostart, setIsAutostart] = useState<boolean>(false);
+  const [isExtractFlat, setIsExtractFlat] = useState<boolean>(false);
 
   // Downloads
   const [currentDownloadSpeed, setCurrentDownloadSpeed] = useState<number | null>(null);
@@ -54,12 +58,14 @@ const SettingsApplication = () => {
   const [downloadsFormatSort, setDownloadsFormatSort] = useState<string | null>(null);
   const [downloadsExtractorLang, setDownloadsExtractorLang] = useState<string | null>(null);
   const [embedMetadata, setEmbedMetadata] = useState(false);
-  const [embedThumbnail, setEmbedThumbnail] = useState(false);
 
   // Subtitles
   const [subtitleLang, setSubtitleLang] = useState<string | null>(null);
   const [subtitleSource, setSubtitleSource] = useState<string | null>(null);
   const [indexSubtitles, setIndexSubtitles] = useState(false);
+
+  // Trickplay
+  const [trickplayEnabled, setTrickplayEnabled] = useState(false);
 
   // Comments
   const [commentsMax, setCommentsMax] = useState<string | null>(null);
@@ -68,8 +74,7 @@ const SettingsApplication = () => {
   // Cookie
   const [cookieFormData, setCookieFormData] = useState<string>('');
   const [showCookieForm, setShowCookieForm] = useState<boolean>(false);
-  const [poTokenFormData, setPoTokenFormData] = useState<string>('web+');
-  const [showPoTokenForm, setShowPoTokenForm] = useState<boolean>(false);
+  const [potProviderUrl, setPotProviderUrl] = useState<string | null>(null);
 
   // Integrations
   const [showApiToken, setShowApiToken] = useState(false);
@@ -94,10 +99,12 @@ const SettingsApplication = () => {
     const { data: cookieStateResponseData } = cookieStateResponse ?? {};
 
     // Subscriptions
-    setVideoPageSize(appSettingsConfigData?.subscriptions.channel_size || null);
-    setLivePageSize(appSettingsConfigData?.subscriptions.live_channel_size || null);
-    setShortPageSize(appSettingsConfigData?.subscriptions.shorts_channel_size || null);
+    setVideoPageSize(appSettingsConfigData?.subscriptions.channel_size ?? null);
+    setLivePageSize(appSettingsConfigData?.subscriptions.live_channel_size ?? null);
+    setShortPageSize(appSettingsConfigData?.subscriptions.shorts_channel_size ?? null);
+    setPlaylistPageSize(appSettingsConfigData?.subscriptions.playlist_size || null);
     setIsAutostart(appSettingsConfigData?.subscriptions.auto_start || false);
+    setIsExtractFlat(appSettingsConfigData?.subscriptions.extract_flat || false);
 
     // Downloads
     setCurrentDownloadSpeed(appSettingsConfigData?.downloads.limit_speed || null);
@@ -110,16 +117,21 @@ const SettingsApplication = () => {
     setDownloadsFormatSort(appSettingsConfigData?.downloads.format_sort || null);
     setDownloadsExtractorLang(appSettingsConfigData?.downloads.extractor_lang || null);
     setEmbedMetadata(appSettingsConfigData?.downloads.add_metadata || false);
-    setEmbedThumbnail(appSettingsConfigData?.downloads.add_thumbnail || false);
 
     // Subtitles
     setSubtitleLang(appSettingsConfigData?.downloads.subtitle || null);
     setSubtitleSource(appSettingsConfigData?.downloads.subtitle_source || null);
     setIndexSubtitles(appSettingsConfigData?.downloads.subtitle_index || false);
 
+    // Trickplay
+    setTrickplayEnabled(appSettingsConfigData?.downloads.enable_trickplay ?? false);
+
     // Comments
     setCommentsMax(appSettingsConfigData?.downloads.comment_max || null);
     setCommentsSort(appSettingsConfigData?.downloads.comment_sort || '');
+
+    // Cookie
+    setPotProviderUrl(appSettingsConfigData?.downloads.pot_provider_url || null);
 
     // Integrations
     setDownloadDislikes(appSettingsConfigData?.downloads.integrate_ryd || false);
@@ -143,7 +155,12 @@ const SettingsApplication = () => {
   ) => {
     const [group, key] = configKey.split('.');
     const updatedConfig = { [group]: { [key]: configValue } } as Partial<AppSettingsConfigType>;
-    await updateAppsettingsConfig(updatedConfig);
+    const { data: savedConfig, status } = await updateAppsettingsConfig(updatedConfig);
+
+    if (status === 200 && savedConfig) {
+      setAppSettingsConfig(savedConfig);
+    }
+
     setRefresh(true);
   };
 
@@ -164,24 +181,14 @@ const SettingsApplication = () => {
     setRefresh(true);
   };
 
-  const handlePoTokenRevoke = async () => {
-    await deletePoToken();
-    setRefresh(true);
-  };
-
-  const handlePoTokenUpdate = async () => {
-    await updatePoToken(poTokenFormData);
-    setPoTokenFormData('web+');
-    setShowPoTokenForm(false);
-    setRefresh(true);
-  };
-
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchData();
   }, []);
 
   useEffect(() => {
     if (refresh) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchData();
       setRefresh(false);
     }
@@ -211,6 +218,10 @@ const SettingsApplication = () => {
                     <li>
                       Autostart automatically starts downloading videos from subscriptions with
                       priority.
+                    </li>
+                    <li>
+                      Fast add extracts and adds videos in bulk. That is much faster but is not able
+                      to extract as much metadata during adding to the queue.
                     </li>
                   </ul>
                 </div>
@@ -256,11 +267,34 @@ const SettingsApplication = () => {
               </div>
               <div className="settings-box-wrapper">
                 <div>
+                  <p>Playlist page size</p>
+                </div>
+                <InputConfig
+                  type="number"
+                  name="subscriptions.playlist_size"
+                  value={playlistPageSize}
+                  setValue={setPlaylistPageSize}
+                  oldValue={appSettingsConfig?.subscriptions.playlist_size}
+                  updateCallback={handleUpdateConfig}
+                />
+              </div>
+              <div className="settings-box-wrapper">
+                <div>
                   <p>Autostart download subscriptions</p>
                 </div>
                 <ToggleConfig
                   name="subscriptions.auto_start"
                   value={isAutostart}
+                  updateCallback={handleUpdateConfig}
+                />
+              </div>
+              <div className="settings-box-wrapper">
+                <div>
+                  <p>Fast add</p>
+                </div>
+                <ToggleConfig
+                  name="subscriptions.extract_flat"
+                  value={isExtractFlat}
                   updateCallback={handleUpdateConfig}
                 />
               </div>
@@ -299,7 +333,7 @@ const SettingsApplication = () => {
               )}
               <div className="settings-box-wrapper">
                 <div>
-                  <p>Download Speed limit</p>
+                  <p>Download Speed limit (B/s)</p>
                 </div>
                 <InputConfig
                   type="number"
@@ -312,7 +346,7 @@ const SettingsApplication = () => {
               </div>
               <div className="settings-box-wrapper">
                 <div>
-                  <p>Throttled rate limit</p>
+                  <p>Throttled rate limit (B/s)</p>
                 </div>
                 <InputConfig
                   type="number"
@@ -325,7 +359,7 @@ const SettingsApplication = () => {
               </div>
               <div className="settings-box-wrapper">
                 <div>
-                  <p>Sleep interval</p>
+                  <p>Sleep interval (s)</p>
                 </div>
                 <InputConfig
                   type="number"
@@ -364,19 +398,31 @@ const SettingsApplication = () => {
                           <span className="settings-current">
                             {'bestvideo[height<=720]+bestaudio/best[height<=720]'}
                           </span>
-                          : best audio and max video height of 720p.
+                          : <q>best</q> video and <q>best</q> audio (yt-dlp's choice), max video
+                          height of 720p.
                         </li>
                         <li>
                           <span className="settings-current">
                             {'bestvideo[height<=1080]+bestaudio/best[height<=1080]'}
                           </span>
-                          : best audio and max video height of 1080p.
+                          : <q>best</q> video and <q>best</q> audio (yt-dlp's choice), max video
+                          height of 1080p.
                         </li>
                         <li>
                           <span className="settings-current">
                             {'bestvideo[height<=1080][vcodec*=avc1]+bestaudio[acodec*=mp4a]/mp4'}
                           </span>
-                          : Max 1080p video height with iOS compatible video and audio codecs.
+                          : <q>best</q> universally iOS-compatible video (forced avc1) and{' '}
+                          <q>best</q> audio (forced mp4a), mp4 container, max video height of 1080p.
+                        </li>
+                        <li>
+                          <span className="settings-current">
+                            'bv*[vcodec~=av01]+ba[acodec~=mp4a]/bv*[vcodec~=av01]+ba/
+                            bv*[vcodec~=avc1]+ba[acodec~=mp4a]/bv*[vcodec~=avc1]+ba/bv*+ba/b'
+                          </span>
+                          : <q>best</q> iOS-compatible video (av01, compatible with iPhone 15 Pro
+                          and newer) and <q>best</q> audio (mp4a), no max video height, with
+                          fallback to avc1 and other formats if necessary.
                         </li>
                         <li>This can also be configured on a per channel basis.</li>
                         <li>
@@ -429,9 +475,8 @@ const SettingsApplication = () => {
                         </li>
                       </ul>
                     </li>
-                    <li>Embedding metadata adds additional metadata directly to the mp4 file.</li>
                     <li>
-                      Embedding the thumbnail embeds the video thumbnail as a cover.jpg to the mp4
+                      Embedding metadata adds additional metadata and thumbnails directly to the mp4
                       file.
                     </li>
                   </ul>
@@ -483,16 +528,6 @@ const SettingsApplication = () => {
                 <ToggleConfig
                   name="downloads.add_metadata"
                   value={embedMetadata}
-                  updateCallback={handleUpdateConfig}
-                />
-              </div>
-              <div className="settings-box-wrapper">
-                <div>
-                  <p>Embed Thumbnail</p>
-                </div>
-                <ToggleConfig
-                  name="downloads.add_thumbnail"
-                  value={embedThumbnail}
                   updateCallback={handleUpdateConfig}
                 />
               </div>
@@ -577,6 +612,28 @@ const SettingsApplication = () => {
               )}
             </div>
             <div className="info-box-item">
+              <h2 id="trickplay">Trickplay</h2>
+              {userConfig.show_help_text && (
+                <div className="help-text">
+                  <p>Enable thumbnail on video track hover</p>
+                  <ul>
+                    <li>Is generated on demand.</li>
+                    <li>Not recommended on low end hardware</li>
+                  </ul>
+                </div>
+              )}
+              <div className="settings-box-wrapper">
+                <div>
+                  <p>Show seek thumbnails</p>
+                </div>
+                <ToggleConfig
+                  name="downloads.enable_trickplay"
+                  value={trickplayEnabled}
+                  updateCallback={handleUpdateConfig}
+                />
+              </div>
+            </div>
+            <div className="info-box-item">
               <h2 id="comments">Comments</h2>
               {userConfig.show_help_text && (
                 <div className="help-text">
@@ -586,17 +643,17 @@ const SettingsApplication = () => {
                       Download and index comments. Browsable on the video detail page. Example:
                       <ul>
                         <li>
-                          <span className="settings-current">all,100,all,30</span>: Get 100
-                          max-parents and 30 max-replies-per-thread.
+                          <span className="settings-current">all,100,all,30,all</span>: Get 100
+                          max-parents and 30 max-replies-per-thread at any depth.
                         </li>
                         <li>
-                          <span className="settings-current">1000,all,all,50</span>: Get a total of
-                          1000 comments over all, 50 replies per thread.
+                          <span className="settings-current">1000,all,all,50,2</span>: Get a total
+                          of 1000 comments over all, 50 replies per thread, only 2 levels of depth.
                         </li>
                         <li>
                           Values are in the format:{' '}
                           <span className="settings-current">
-                            max-comments,max-parents,max-replies,max-replies-per-thread
+                            max-comments,max-parents,max-replies,max-replies-per-thread,max-depth
                           </span>
                           .
                         </li>
@@ -658,13 +715,13 @@ const SettingsApplication = () => {
                       .
                     </li>
                     <li>
-                      The PO Token <i>(Proof of origin token)</i> can authenticate your request.
-                      Make sure to read the{' '}
+                      The PO Token Provider URL running external to tubearchivist. Make sure to
+                      review{' '}
                       <a
                         target="_blank"
-                        href="https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide"
+                        href="https://docs.tubearchivist.com/settings/application/#po-token-provider-url"
                       >
-                        PO guide
+                        User Guide
                       </a>
                     </li>
                   </ul>
@@ -719,52 +776,16 @@ const SettingsApplication = () => {
               </div>
               <div className="settings-box-wrapper">
                 <div>
-                  <p>Add PO Token</p>
+                  <p>PO Token Provider URL</p>
                 </div>
-                <div>
-                  {response?.appSettingsConfig?.downloads.potoken ? (
-                    <>
-                      <p>PO Token enabled.</p>
-                      <button onClick={handlePoTokenRevoke} className="danger-button">
-                        Revoke
-                      </button>
-                    </>
-                  ) : (
-                    <p>PO Token disabled</p>
-                  )}
-                  {showPoTokenForm ? (
-                    <div>
-                      <input
-                        type="text"
-                        value={poTokenFormData}
-                        onChange={async e => {
-                          setPoTokenFormData(e.target.value);
-                        }}
-                      />
-                      {poTokenFormData !== 'web+' && (
-                        <button onClick={handlePoTokenUpdate}>Update</button>
-                      )}
-                      <button
-                        onClick={() => {
-                          setShowPoTokenForm(false);
-                          setPoTokenFormData('web+');
-                        }}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <div>
-                      <button
-                        onClick={async () => {
-                          setShowPoTokenForm(true);
-                        }}
-                      >
-                        Update PO Token
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <InputConfig
+                  type="text"
+                  name="downloads.pot_provider_url"
+                  value={potProviderUrl}
+                  setValue={setPotProviderUrl}
+                  oldValue={appSettingsConfig.downloads.pot_provider_url}
+                  updateCallback={handleUpdateConfig}
+                />
               </div>
             </div>
             <div className="info-box-item">
@@ -779,7 +800,11 @@ const SettingsApplication = () => {
                         <li>Make sure to contribute to this excellent project.</li>
                         <li>
                           More details{' '}
-                          <a target="_blank" href="https://returnyoutubedislike.com/">
+                          <a
+                            href="https://returnyoutubedislike.com/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
                             here
                           </a>
                           .
@@ -794,7 +819,11 @@ const SettingsApplication = () => {
                         <li>Make sure to contribute to this excellent project.</li>
                         <li>
                           More details{' '}
-                          <a target="_blank" href="https://sponsor.ajay.app/">
+                          <a
+                            href="https://sponsor.ajay.app/"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
                             here
                           </a>
                           .
@@ -831,7 +860,11 @@ const SettingsApplication = () => {
                 <div>
                   <p>
                     Enable{' '}
-                    <a target="_blank" href="https://returnyoutubedislike.com/">
+                    <a
+                      href="https://returnyoutubedislike.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
                       returnyoutubedislike
                     </a>
                   </p>
@@ -846,7 +879,7 @@ const SettingsApplication = () => {
                 <div>
                   <p>
                     Enable{' '}
-                    <a href="https://sponsor.ajay.app/" target="_blank">
+                    <a href="https://sponsor.ajay.app/" target="_blank" rel="noopener noreferrer">
                       Sponsorblock
                     </a>
                   </p>
@@ -869,13 +902,16 @@ const SettingsApplication = () => {
               </div>
             </div>
             <div className="info-box-item">
+              <MembershipAppsettings show_help_text={userConfig.show_help_text} />
+            </div>
+            <div className="info-box-item">
               <h2>Snapshots</h2>
               {userConfig.show_help_text && (
                 <div className="help-text">
                   <p>
                     Automatically create daily deduplicated snapshots of the index, stored in
                     Elasticsearch. Restoring from snapshot replaced your current index with the
-                    index from the snapshot.
+                    index from the snapshot. Disabling snapshots deletes existing snapshots.
                   </p>
                 </div>
               )}
@@ -915,10 +951,9 @@ const SettingsApplication = () => {
                         </p>
                         <br />
                         {restoringSnapshot && <p>Snapshot restore started</p>}
-                        {!restoringSnapshot &&
-                          snapshots.snapshots &&
-                          snapshots.snapshots.map(snapshot => {
-                            return (
+                        {!restoringSnapshot && snapshots.snapshots && (
+                          <>
+                            {snapshots.snapshots?.slice(0, visibleSnapshotCount).map(snapshot => (
                               <p key={snapshot.id}>
                                 <Button
                                   label="Restore"
@@ -933,8 +968,17 @@ const SettingsApplication = () => {
                                 <span className="settings-current">{snapshot.duration_s}s</span> to
                                 create. State: <i>{snapshot.state}</i>
                               </p>
-                            );
-                          })}
+                            ))}
+                            {visibleSnapshotCount < snapshots.snapshots.length && (
+                              <Button
+                                label="Load More"
+                                onClick={() => {
+                                  setVisibleSnapshotCount(visibleSnapshotCount + 10);
+                                }}
+                              />
+                            )}
+                          </>
+                        )}
                       </>
                     )}
                   </div>

@@ -138,6 +138,13 @@ const GoogleCast = ({ video, setRefresh, onWatchStateChanged }: GoogleCastProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setRefresh, video]);
 
+  // @ts-expect-error __onGCastApiAvailable is the google cast window hook ( source: https://developers.google.com/cast/docs/web_sender/integrate )
+  window['__onGCastApiAvailable'] ??= function (isAvailable: boolean) {
+    if (isAvailable) {
+      setup();
+    }
+  };
+
   const startPlayback = useCallback(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const chrome = (globalThis as any).chrome;
@@ -158,7 +165,7 @@ const GoogleCast = ({ video, setRefresh, onWatchStateChanged }: GoogleCastProps)
       for (let i = 0; i < videoSubtitles.length; i++) {
         const subtitle = new chrome.cast.media.Track(i, chrome.cast.media.TrackType.TEXT);
 
-        subtitle.trackContentId = videoSubtitles[i].media_url;
+        subtitle.trackContentId = `${getURL()}${videoSubtitles[i].media_url}`;
         subtitle.trackContentType = 'text/vtt';
         subtitle.subtype = chrome.cast.media.TextTrackType.SUBTITLES;
         subtitle.name = videoSubtitles[i].name;
@@ -196,15 +203,6 @@ const GoogleCast = ({ video, setRefresh, onWatchStateChanged }: GoogleCastProps)
   }, [video?.media_url, video?.subtitles, video?.title, video?.vid_thumb_url]);
 
   useEffect(() => {
-    // @ts-expect-error __onGCastApiAvailable is the google cast window hook ( source: https://developers.google.com/cast/docs/web_sender/integrate )
-    window['__onGCastApiAvailable'] = function (isAvailable: boolean) {
-      if (isAvailable) {
-        setup();
-      }
-    };
-  }, [setup]);
-
-  useEffect(() => {
     console.log('isConnected', isConnected);
     if (isConnected) {
       startPlayback();
@@ -216,17 +214,16 @@ const GoogleCast = ({ video, setRefresh, onWatchStateChanged }: GoogleCastProps)
   }
 
   return (
-    <>
-      <>
-        <script
-          type="text/javascript"
-          src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"
-        ></script>
+    <div>
+      <script
+        async
+        type="text/javascript"
+        src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"
+      />
 
-        {/* @ts-expect-error React does not know what to do with the google-cast-launcher, but it works. */}
-        <google-cast-launcher id="castbutton"></google-cast-launcher>
-      </>
-    </>
+      {/* @ts-expect-error React does not know what to do with the google-cast-launcher, but it works. */}
+      <google-cast-launcher id="castbutton"></google-cast-launcher>
+    </div>
   );
 };
 

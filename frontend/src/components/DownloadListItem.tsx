@@ -6,34 +6,26 @@ import formatDate from '../functions/formatDates';
 import Button from './Button';
 import deleteDownloadById from '../api/actions/deleteDownloadById';
 import updateDownloadQueueStatusById from '../api/actions/updateDownloadQueueStatusById';
-import getApiUrl from '../configuration/getApiUrl';
 import { useUserConfigStore } from '../stores/UserConfigStore';
-import defaultVideoThumb from '/img/default-video-thumb.jpg';
+import VideoThumbnail from './VideoThumbail';
 
 type DownloadListItemProps = {
   download: Download;
-  setRefresh: (status: boolean) => void;
+  setRefresh: () => void;
 };
 
 const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
   const { userConfig } = useUserConfigStore();
-  const view = userConfig.view_style_downloads;
-  const showIgnored = userConfig.show_ignored_only;
+  const viewStyle = userConfig.view_style_downloads;
+  const showIgnored = download.status === 'ignore';
 
   const [hideDownload, setHideDownload] = useState(false);
 
   return (
-    <div className={`video-item ${view}`} id={`dl-${download.youtube_id}`}>
-      <div className={`video-thumb-wrap ${view}`}>
+    <div className={`video-item ${viewStyle}`} id={`dl-${download.youtube_id}`}>
+      <div className={`video-thumb-wrap ${viewStyle}`}>
         <div className="video-thumb">
-          <img
-            src={`${getApiUrl()}${download.vid_thumb_url}`}
-            alt="video_thumb"
-            onError={({ currentTarget }) => {
-              currentTarget.onerror = null; // prevents looping
-              currentTarget.src = defaultVideoThumb;
-            }}
-          />
+          <VideoThumbnail videoThumbUrl={download.vid_thumb_url} />
 
           <div className="video-tags">
             {showIgnored && <span>ignored</span>}
@@ -47,7 +39,7 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
         </div>
       </div>
 
-      <div className={`video-desc ${view}`}>
+      <div className={`video-desc ${viewStyle}`}>
         <div>
           {download.channel_indexed && (
             <Link to={Routes.Channel(download.channel_id)}>{download.channel_name}</Link>
@@ -55,17 +47,26 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
 
           {!download.channel_indexed && <span>{download.channel_name}</span>}
 
-          <a href={`https://www.youtube.com/watch?v=${download.youtube_id}`} target="_blank">
+          <a
+            href={`https://www.youtube.com/watch?v=${download.youtube_id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             <h3>{download.title}</h3>
           </a>
         </div>
 
         <p>
-          Published: {formatDate(download.published)} | Duration: {download.duration} |{' '}
-          {download.youtube_id}
+          {download.published && <span>Published: {formatDate(download.published)} | </span>}
+          <span>Duration: {download.duration} | </span>
+          <span>{download.youtube_id}</span>
         </p>
 
-        {download.message && <p className="danger-zone">{download.message}</p>}
+        {download.message && (
+          <div>
+            <p className="danger-zone">{download.message}</p>
+          </div>
+        )}
 
         <div>
           {showIgnored && (
@@ -75,7 +76,7 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
                   label="Forget"
                   onClick={async () => {
                     await deleteDownloadById(download.youtube_id);
-                    setRefresh(true);
+                    setRefresh();
                   }}
                 />
               </div>
@@ -85,7 +86,7 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
                   label="Add to queue"
                   onClick={async () => {
                     await updateDownloadQueueStatusById(download.youtube_id, 'pending');
-                    setRefresh(true);
+                    setRefresh();
                   }}
                 />
               </div>
@@ -99,7 +100,7 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
                   onClick={async () => {
                     await updateDownloadQueueStatusById(download.youtube_id, 'ignore');
 
-                    setRefresh(true);
+                    setRefresh();
                   }}
                 />
               </div>
@@ -113,7 +114,7 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
 
                       await updateDownloadQueueStatusById(download.youtube_id, 'priority');
 
-                      setRefresh(true);
+                      setRefresh();
                     }}
                   />
                 </div>
@@ -128,7 +129,7 @@ const DownloadListItem = ({ download, setRefresh }: DownloadListItemProps) => {
                 className="danger-button"
                 onClick={async () => {
                   await deleteDownloadById(download.youtube_id);
-                  setRefresh(true);
+                  setRefresh();
                 }}
               />
             </div>

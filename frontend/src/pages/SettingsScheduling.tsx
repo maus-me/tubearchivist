@@ -12,8 +12,37 @@ import createTaskSchedule from '../api/actions/createTaskSchedule';
 import createAppriseNotificationUrl, {
   AppriseTaskNameType,
 } from '../api/actions/createAppriseNotificationUrl';
+import testAppriseNotificationUrl, {
+  TestNotificationResponseType,
+} from '../api/actions/testAppriseNotificationUrl';
 import deleteAppriseNotificationUrl from '../api/actions/deleteAppriseNotificationUrl';
 import { ApiError, ApiResponseType } from '../functions/APIClient';
+
+const getGroupedSchedule = (
+  scheduleResponse: ApiResponseType<ScheduleResponseType> | undefined,
+) => {
+  const { data: scheduleResponseData } = scheduleResponse ?? {};
+
+  const groupedSchedules = Object.groupBy(scheduleResponseData || [], ({ name }) => name);
+
+  const { update_subscribed, download_pending, run_backup, check_reindex, thumbnail_check } =
+    groupedSchedules;
+
+  const updateSubscribedSchedule = update_subscribed?.pop();
+  const downloadPendingSchedule = download_pending?.pop();
+  const runBackup = run_backup?.pop();
+  const checkReindexSchedule = check_reindex?.pop();
+  const thumbnailCheckSchedule = thumbnail_check?.pop();
+
+  return {
+    updateSubscribedSchedule,
+    downloadPendingSchedule,
+    runBackup,
+    checkReindexSchedule,
+    thumbnailCheckSchedule,
+    download_pending,
+  };
+};
 
 const SettingsScheduling = () => {
   const [refresh, setRefresh] = useState(false);
@@ -36,8 +65,11 @@ const SettingsScheduling = () => {
   const [downloadPendingError, setDownloadPendingError] = useState<string | null>(null);
   const [thumnailCheckError, setThumnailCheckError] = useState<string | null>(null);
   const [zipBackupError, setZipBackupError] = useState<string | null>(null);
+  const [testNotificationMessage, setTestNotificationMessage] = useState<{
+    message: string;
+    success: boolean;
+  } | null>(null);
 
-  const { data: scheduleResponseData } = scheduleResponse ?? {};
   const { data: appriseNotificationData } = appriseNotification ?? {};
 
   useEffect(() => {
@@ -49,27 +81,40 @@ const SettingsScheduling = () => {
         setScheduleResponse(scheduleResponse);
         setAppriseNotification(appriseNotificationResponse);
 
+        const {
+          checkReindexSchedule,
+          downloadPendingSchedule,
+          runBackup,
+          thumbnailCheckSchedule,
+          updateSubscribedSchedule,
+        } = getGroupedSchedule(scheduleResponse);
+
+        setUpdateSubscribed(updateSubscribedSchedule?.schedule || '');
+        setDownloadPending(downloadPendingSchedule?.schedule || '');
+        setCheckReindex(checkReindexSchedule?.schedule || '');
+        setCheckReindexDays(checkReindexSchedule?.config?.days || 0);
+        setThumbnailCheck(thumbnailCheckSchedule?.schedule || '');
+        setZipBackup(runBackup?.schedule || '');
+        setZipBackupDays(runBackup?.config?.rotate || 0);
+
         setRefresh(false);
       }
     })();
   }, [refresh]);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setRefresh(true);
   }, []);
 
-  const groupedSchedules = Object.groupBy(scheduleResponseData || [], ({ name }) => name);
-
-  console.log(groupedSchedules);
-
-  const { update_subscribed, download_pending, run_backup, check_reindex, thumbnail_check } =
-    groupedSchedules;
-
-  const updateSubscribedSchedule = update_subscribed?.pop();
-  const downloadPendingSchedule = download_pending?.pop();
-  const runBackup = run_backup?.pop();
-  const checkReindexSchedule = check_reindex?.pop();
-  const thumbnailCheckSchedule = thumbnail_check?.pop();
+  const {
+    checkReindexSchedule,
+    downloadPendingSchedule,
+    runBackup,
+    thumbnailCheckSchedule,
+    updateSubscribedSchedule,
+    download_pending,
+  } = getGroupedSchedule(scheduleResponse);
 
   return (
     <>
@@ -146,7 +191,7 @@ const SettingsScheduling = () => {
 
             <input
               type="text"
-              value={updateSubscribed || updateSubscribedSchedule?.schedule || ''}
+              value={updateSubscribed}
               onChange={e => {
                 setUpdateSubscribed(e.currentTarget.value);
               }}
@@ -201,7 +246,7 @@ const SettingsScheduling = () => {
 
             <input
               type="text"
-              value={downloadPending || downloadPendingSchedule?.schedule || ''}
+              value={downloadPending}
               onChange={e => {
                 setDownloadPending(e.currentTarget.value);
               }}
@@ -257,7 +302,7 @@ const SettingsScheduling = () => {
 
             <input
               type="text"
-              value={checkReindex || checkReindexSchedule?.schedule || ''}
+              value={checkReindex}
               onChange={e => {
                 setCheckReindex(e.currentTarget.value);
               }}
@@ -293,7 +338,7 @@ const SettingsScheduling = () => {
 
             <input
               type="number"
-              value={checkReindexDays || checkReindexSchedule?.config?.days || 0}
+              value={checkReindexDays}
               onChange={e => {
                 setCheckReindexDays(Number(e.currentTarget.value));
               }}
@@ -342,7 +387,7 @@ const SettingsScheduling = () => {
 
             <input
               type="text"
-              value={thumbnailCheck || thumbnailCheckSchedule?.schedule || ''}
+              value={thumbnailCheck}
               onChange={e => {
                 setThumbnailCheck(e.currentTarget.value);
               }}
@@ -404,7 +449,7 @@ const SettingsScheduling = () => {
 
             <input
               type="text"
-              value={zipBackup || runBackup?.schedule || ''}
+              value={zipBackup}
               onChange={e => {
                 setZipBackup(e.currentTarget.value);
               }}
@@ -440,7 +485,7 @@ const SettingsScheduling = () => {
 
             <input
               type="number"
-              value={(zipBackupDays || runBackup?.config?.rotate)?.toString() || 0}
+              value={zipBackupDays?.toString()}
               onChange={e => {
                 setZipBackupDays(Number(e.currentTarget.value));
               }}
@@ -482,7 +527,10 @@ const SettingsScheduling = () => {
                                 className="danger-button"
                                 label="Delete"
                                 onClick={async () => {
-                                  await deleteAppriseNotificationUrl(key as AppriseTaskNameType);
+                                  await deleteAppriseNotificationUrl(
+                                    key as AppriseTaskNameType,
+                                    url,
+                                  );
 
                                   setRefresh(true);
                                 }}
@@ -499,49 +547,99 @@ const SettingsScheduling = () => {
           </div>
 
           <div className="settings-item">
-            <p>
-              <i>
-                Send notification on completed tasks with the help of the{' '}
-                <a href="https://github.com/caronc/apprise" target="_blank">
-                  Apprise
-                </a>{' '}
-                library.
-              </i>
-            </p>
+            <div>
+              <p>
+                <i>
+                  Send notification on completed tasks with the help of the{' '}
+                  <a href="https://github.com/caronc/apprise" target="_blank">
+                    Apprise
+                  </a>{' '}
+                  library.
+                </i>
+              </p>
 
-            <select
-              value={notificationTask}
-              onChange={e => {
-                setNotificationTask(e.currentTarget.value);
-              }}
-            >
-              <option value="">-- select task --</option>
-              <option value="update_subscribed">Rescan your Subscriptions</option>
-              <option value="extract_download">Add to download queue</option>
-              <option value="download_pending">Downloading</option>
-              <option value="check_reindex">Reindex Documents</option>
-            </select>
+              <select
+                value={notificationTask}
+                onChange={e => {
+                  setNotificationTask(e.currentTarget.value);
+                }}
+              >
+                <option value="">-- select task --</option>
+                <option value="update_subscribed">Rescan your Subscriptions</option>
+                <option value="extract_download">Add to download queue</option>
+                <option value="download_pending">Downloading</option>
+                <option value="check_reindex">Reindex Documents</option>
+              </select>
 
-            <input
-              type="text"
-              placeholder="Apprise notification URL"
-              value={notificationUrl || ''}
-              onChange={e => {
-                setNotificationUrl(e.currentTarget.value);
-              }}
-            />
+              <input
+                type="text"
+                placeholder="Apprise notification URL"
+                value={notificationUrl}
+                onChange={e => {
+                  setNotificationUrl(e.currentTarget.value);
+                }}
+              />
 
-            <Button
-              label="Save"
-              onClick={async () => {
-                await createAppriseNotificationUrl(
-                  notificationTask as AppriseTaskNameType,
-                  notificationUrl || '',
-                );
+              <div className="button-box">
+                <Button
+                  label="Save"
+                  disabled={!notificationUrl || !notificationTask}
+                  onClick={async () => {
+                    await createAppriseNotificationUrl(
+                      notificationTask as AppriseTaskNameType,
+                      notificationUrl || '',
+                    );
 
-                setRefresh(true);
-              }}
-            />
+                    setRefresh(true);
+                  }}
+                />
+
+                <Button
+                  label="Test"
+                  disabled={!notificationUrl || !notificationTask}
+                  onClick={async () => {
+                    setTestNotificationMessage(null);
+                    try {
+                      const response: ApiResponseType<TestNotificationResponseType> =
+                        await testAppriseNotificationUrl(
+                          notificationTask as AppriseTaskNameType,
+                          notificationUrl || '',
+                        );
+                      if (response.data?.success) {
+                        setTestNotificationMessage({
+                          message: response.data.message,
+                          success: true,
+                        });
+                      } else {
+                        setTestNotificationMessage({
+                          message: response.data?.message || 'Test notification failed',
+                          success: true,
+                        });
+                      }
+                    } catch (error) {
+                      const apiError = error as ApiError;
+                      if (apiError.status && apiError.message) {
+                        setTestNotificationMessage({ message: apiError.message, success: false });
+                      } else {
+                        setTestNotificationMessage({
+                          message: 'An unexpected error occurred while testing notification.',
+                          success: false,
+                        });
+                      }
+                    }
+                    setRefresh(true);
+                  }}
+                />
+              </div>
+              {testNotificationMessage && (
+                <div
+                  className={!testNotificationMessage.success ? 'danger-zone' : ''}
+                  style={{ margin: '10px 5px' }}
+                >
+                  <p>{testNotificationMessage.message}</p>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

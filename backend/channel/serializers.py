@@ -4,6 +4,7 @@
 
 from common.serializers import PaginationSerializer, ValidateUnknownFieldsMixin
 from rest_framework import serializers
+from video.src.constants import VideoTypeEnum
 
 
 class ChannelOverwriteSerializer(
@@ -33,10 +34,12 @@ class ChannelSerializer(serializers.Serializer):
 
     channel_id = serializers.CharField()
     channel_active = serializers.BooleanField()
-    channel_banner_url = serializers.CharField()
-    channel_thumb_url = serializers.CharField()
-    channel_tvart_url = serializers.CharField()
-    channel_description = serializers.CharField()
+    channel_banner_url = serializers.CharField(allow_null=True, required=False)
+    channel_thumb_url = serializers.CharField(allow_null=True, required=False)
+    channel_tvart_url = serializers.CharField(allow_null=True, required=False)
+    channel_description = serializers.CharField(
+        allow_null=True, required=False
+    )
     channel_last_refresh = serializers.CharField()
     channel_name = serializers.CharField()
     channel_overwrites = ChannelOverwriteSerializer(required=False)
@@ -45,7 +48,10 @@ class ChannelSerializer(serializers.Serializer):
     channel_tags = serializers.ListField(
         child=serializers.CharField(), required=False
     )
-    channel_views = serializers.IntegerField()
+    channel_tabs = serializers.ListField(
+        child=serializers.ChoiceField(VideoTypeEnum.values_known()),
+        default=list,
+    )
     _index = serializers.CharField(required=False)
     _score = serializers.IntegerField(required=False)
 
@@ -60,7 +66,9 @@ class ChannelListSerializer(serializers.Serializer):
 class ChannelListQuerySerializer(serializers.Serializer):
     """serialize list query"""
 
-    filter = serializers.ChoiceField(choices=["subscribed"], required=False)
+    filter = serializers.ChoiceField(
+        choices=["subscribed", "unsubscribed"], required=False
+    )
     page = serializers.IntegerField(required=False)
 
 
@@ -90,6 +98,7 @@ class ChannelNavSerializer(serializers.Serializer):
     """serialize channel navigation"""
 
     has_pending = serializers.BooleanField()
+    has_ignored = serializers.BooleanField()
     has_playlists = serializers.BooleanField()
     has_videos = serializers.BooleanField()
     has_streams = serializers.BooleanField()

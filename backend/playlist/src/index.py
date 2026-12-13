@@ -7,8 +7,6 @@ functionality:
 import json
 from datetime import datetime
 
-from channel.src import index as channel
-from common.src.env_settings import EnvironmentSettings
 from common.src.es_connect import ElasticWrap, IndexPaginate
 from common.src.index_generic import YouTubeItem
 from download.src.thumbnails import ThumbManager
@@ -36,11 +34,18 @@ class YoutubePlaylist(YouTubeItem):
         self.get_from_es()
         if self.json_data:
             subscribed = self.json_data.get("playlist_subscribed")
+            playlist_sort_order = self.json_data.get("playlist_sort_order")
         else:
             subscribed = False
+            playlist_sort_order = "top"
+
+        sort_order = 1 if playlist_sort_order == "top" else -1
+        playlist_items = f"::{sort_order}"
 
         if scrape or not self.json_data:
-            self.get_from_youtube()
+            self.get_from_youtube(
+                obs_overwrite={"playlist_items": playlist_items}
+            )
             if not self.youtube_meta:
                 self.json_data = False
                 return
@@ -49,8 +54,13 @@ class YoutubePlaylist(YouTubeItem):
             self._ensure_channel()
             ids_found = self.get_local_vids()
             self.get_entries(ids_found)
-            self.json_data["playlist_entries"] = self.all_members
-            self.json_data["playlist_subscribed"] = subscribed
+            self.json_data.update(
+                {
+                    "playlist_entries": self.all_members,
+                    "playlist_subscribed": subscribed,
+                    "playlist_sort_order": playlist_sort_order,
+                }
+            )
 
     def process_youtube_meta(self):
         """extract relevant fields from youtube"""
@@ -60,6 +70,9 @@ class YoutubePlaylist(YouTubeItem):
             print(f"{self.youtube_id}: thumbnail extraction failed")
             playlist_thumbnail = False
 
+        if not self.youtube_meta.get("channel_id"):
+            raise ValueError("Failed to extract Channel ID for Playlist")
+
         self.json_data = {
             "playlist_id": self.youtube_id,
             "playlist_active": True,
@@ -67,16 +80,33 @@ class YoutubePlaylist(YouTubeItem):
             "playlist_channel": self.youtube_meta["channel"],
             "playlist_channel_id": self.youtube_meta["channel_id"],
             "playlist_thumbnail": playlist_thumbnail,
-            "playlist_description": self.youtube_meta["description"] or False,
             "playlist_last_refresh": int(datetime.now().timestamp()),
             "playlist_type": "regular",
         }
+        if self.youtube_meta.get("description"):
+            self.json_data["playlist_description"] = self.youtube_meta[
+                "description"
+            ]
 
     def _ensure_channel(self):
         """make sure channel is indexed"""
+        from channel.src.index import YoutubeChannel
+
         channel_id = self.json_data["playlist_channel_id"]
-        channel_handler = channel.YoutubeChannel(channel_id)
+        channel_handler = YoutubeChannel(channel_id)
         channel_handler.build_json(upload=True)
+
+    def get_playlist_videos(self):
+        """get all playlist videos"""
+        data = {
+            "query": {
+                "term": {"playlist.keyword": {"value": self.youtube_id}}
+            },
+            "_source": ["youtube_id"],
+        }
+        result = IndexPaginate("ta_video", data).get_results()
+
+        return result
 
     def get_local_vids(self) -> list[str]:
         """get local video ids from youtube entries"""
@@ -109,6 +139,13 @@ class YoutubePlaylist(YouTubeItem):
         """download artwork of playlist"""
         url = self.json_data["playlist_thumbnail"]
         ThumbManager(self.youtube_id, item_type="playlist").download(url)
+
+    def change_subscribe(self, new_subscribe_state: bool):
+        """change subscribe status"""
+        self.build_json()
+        self.json_data["playlist_subscribed"] = new_subscribe_state
+        self.upload_to_es()
+        return self.json_data
 
     def add_vids_to_playlist(self):
         """sync the playlist id to videos"""
@@ -143,14 +180,7 @@ class YoutubePlaylist(YouTubeItem):
     def remove_vids_from_playlist(self):
         """remove playlist ids from videos if needed"""
         needed = [i["youtube_id"] for i in self.json_data["playlist_entries"]]
-        data = {
-            "query": {"match": {"playlist": self.youtube_id}},
-            "_source": ["youtube_id"],
-        }
-        data = {
-            "query": {"term": {"playlist.keyword": {"value": self.youtube_id}}}
-        }
-        result = IndexPaginate("ta_video", data).get_results()
+        result = self.get_playlist_videos()
         to_remove = [
             i["youtube_id"] for i in result if i["youtube_id"] not in needed
         ]
@@ -168,6 +198,31 @@ class YoutubePlaylist(YouTubeItem):
             _, status_code = ElasticWrap(path).post(query)
             if status_code == 200:
                 print(f"{self.youtube_id}: removed {video_id} from playlist")
+
+    def match_local(self):
+        """match local videos as indexed"""
+        ids = [i["youtube_id"] for i in self.json_data["playlist_entries"]]
+        data = {
+            "query": {"terms": {"youtube_id": ids}},
+            "_source": ["youtube_id", "title", "channel.channel_name"],
+        }
+        local_vids = IndexPaginate("ta_video", data).get_results()
+        indexed_vids = {i["youtube_id"]: i for i in local_vids}
+
+        new_entries = []
+        for entry in self.json_data["playlist_entries"]:
+            if local_vid := indexed_vids.get(entry["youtube_id"]):
+                entry.update(
+                    {
+                        "title": local_vid["title"],
+                        "uploader": local_vid["channel"]["channel_name"],
+                        "downloaded": True,
+                    }
+                )
+            new_entries.append(entry)
+
+        self.json_data["playlist_entries"] = new_entries
+        self.upload_to_es()
 
     def update_playlist(self, skip_on_empty=False):
         """update metadata for playlist with data from YouTube"""
@@ -189,9 +244,17 @@ class YoutubePlaylist(YouTubeItem):
         self.get_playlist_art()
         return True
 
+    def change_sort_order(self, new_sort_order):
+        """update sort order of playlist"""
+        playlist = YoutubePlaylist(self.youtube_id)
+        playlist.build_json()
+        playlist.json_data["playlist_sort_order"] = new_sort_order
+        playlist.upload_to_es()
+
+        return playlist.json_data
+
     def build_nav(self, youtube_id):
         """find next and previous in playlist of a given youtube_id"""
-        cache_root = EnvironmentSettings().get_cache_root()
         all_entries_available = self.json_data["playlist_entries"]
         all_entries = [i for i in all_entries_available if i["downloaded"]]
         current = [i for i in all_entries if i["youtube_id"] == youtube_id]
@@ -205,16 +268,14 @@ class YoutubePlaylist(YouTubeItem):
         else:
             previous_item = all_entries[current_idx - 1]
             prev_id = previous_item["youtube_id"]
-            prev_thumb_path = ThumbManager(prev_id).vid_thumb_path()
-            previous_item["vid_thumb"] = f"{cache_root}/{prev_thumb_path}"
+            previous_item["vid_thumb"] = f"/media/thumb/video/{prev_id}.jpg"
 
         if current_idx == len(all_entries) - 1:
             next_item = None
         else:
             next_item = all_entries[current_idx + 1]
             next_id = next_item["youtube_id"]
-            next_thumb_path = ThumbManager(next_id).vid_thumb_path()
-            next_item["vid_thumb"] = f"{cache_root}/{next_thumb_path}"
+            next_item["vid_thumb"] = f"/media/thumb/video/{next_id}.jpg"
 
         self.nav = {
             "playlist_meta": {
@@ -249,7 +310,10 @@ class YoutubePlaylist(YouTubeItem):
         self.del_in_es()
 
     def is_custom_playlist(self):
-        self.get_from_es()
+        """check if is custom playlist"""
+        if not self.json_data:
+            self.get_from_es()
+
         return self.json_data["playlist_type"] == "custom"
 
     def delete_videos_metadata(self, channel_id=None):
@@ -287,6 +351,7 @@ class YoutubePlaylist(YouTubeItem):
         self.delete_metadata()
 
     def create(self, name):
+        """create custom playlist"""
         self.json_data = {
             "playlist_id": self.youtube_id,
             "playlist_active": False,
@@ -299,6 +364,7 @@ class YoutubePlaylist(YouTubeItem):
             "playlist_description": False,
             "playlist_thumbnail": False,
             "playlist_subscribed": False,
+            "playlist_sort_order": "top",
         }
         self.upload_to_es()
         self.get_playlist_art()
@@ -325,13 +391,16 @@ class YoutubePlaylist(YouTubeItem):
         return True
 
     def remove_playlist_from_video(self, video_id):
+        """remove playlist id from video metadata"""
         video = ta_video.YoutubeVideo(video_id)
         video.get_from_es()
         if video.json_data is not None and "playlist" in video.json_data:
-            video.json_data["playlist"].remove(self.youtube_id)
-            video.upload_to_es()
+            if self.youtube_id in video.json_data["playlist"]:
+                video.json_data["playlist"].remove(self.youtube_id)
+                video.upload_to_es()
 
     def move_video(self, video_id, action, hide_watched=False):
+        """move video within custion playlist based on action"""
         self.get_from_es()
         video_index = self.get_video_index(video_id)
         playlist = self.json_data["playlist_entries"]

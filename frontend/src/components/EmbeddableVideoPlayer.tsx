@@ -106,6 +106,7 @@ const EmbeddableVideoPlayer = ({ videoId }: EmbeddableVideoPlayerProps) => {
         <div className="video-player">
           <VideoPlayer
             video={videoResponseData}
+            appSettings={appSettingsConfig}
             sponsorBlock={sponsorblock}
             embed={true}
             autoplay={true}
@@ -121,7 +122,12 @@ const EmbeddableVideoPlayer = ({ videoId }: EmbeddableVideoPlayerProps) => {
               alt="close-icon"
               title="Close player"
               onClick={() => {
-                setSearchParams({});
+                setSearchParams(params => {
+                  const newParams = new URLSearchParams(params);
+                  newParams.delete('videoId');
+                  return newParams;
+                });
+                setRefresh(true);
               }}
             />
 

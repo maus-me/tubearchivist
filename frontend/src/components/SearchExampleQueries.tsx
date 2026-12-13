@@ -95,14 +95,18 @@ const SearchExampleQueries = () => {
               <span>full:</span> — search in video subtitles
               <ul>
                 <li>
-                  <span>lang:</span> — subtitles language (use two-letter ISO country code, same as
-                  the one from settings page)
+                  <span>lang:</span> — subtitles language (use two-letter ISO 639 language code,
+                  same as the one from settings page)
                 </li>
                 <li>
                   <span>source:</span>
                   <span className="value">auto/user</span> — <i>auto</i> to search though
                   auto-generated subtitles only, or <i>user</i> to search through user-uploaded
                   subtitles only
+                </li>
+                <li>
+                  <span>channel:</span> — limit subtitle search to a specific channel name (for
+                  example: <code>full:javascript channel:corey schafer</code>)
                 </li>
               </ul>
             </li>

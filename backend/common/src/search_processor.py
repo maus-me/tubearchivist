@@ -5,8 +5,8 @@ Functionality:
 """
 
 import urllib.parse
+from pathlib import Path
 
-from common.src.env_settings import EnvironmentSettings
 from common.src.helper import date_parser, get_duration_str
 from common.src.ta_redis import RedisArchivist
 from download.src.thumbnails import ThumbManager
@@ -56,17 +56,17 @@ class SearchProcess:
         """detect which type of data to process"""
         index = result["_index"]
         processed = False
-        if index == "ta_video":
+        if index.startswith("ta_video"):
             processed = self._process_video(result["_source"])
-        if index == "ta_channel":
+        if index.startswith("ta_channel"):
             processed = self._process_channel(result["_source"])
-        if index == "ta_playlist":
+        if index.startswith("ta_playlist"):
             processed = self._process_playlist(result["_source"])
-        if index == "ta_download":
+        if index.startswith("ta_download"):
             processed = self._process_download(result["_source"])
-        if index == "ta_comment":
+        if index.startswith("ta_comment"):
             processed = self._process_comment(result["_source"])
-        if index == "ta_subtitle":
+        if index.startswith("ta_subtitle"):
             processed = self._process_subtitle(result)
 
         if isinstance(processed, dict):
@@ -83,17 +83,29 @@ class SearchProcess:
     def _process_channel(channel_dict):
         """run on single channel"""
         channel_id = channel_dict["channel_id"]
-        cache_root = EnvironmentSettings().get_cache_root()
-        art_base = f"{cache_root}/channels/{channel_id}"
+        art_base = f"/media/thumb/channel/{channel_id}"
         date_str = date_parser(channel_dict["channel_last_refresh"])
         channel_dict.update(
             {
                 "channel_last_refresh": date_str,
-                "channel_banner_url": f"{art_base}_banner.jpg",
-                "channel_thumb_url": f"{art_base}_thumb.jpg",
-                "channel_tvart_url": f"{art_base}_tvart.jpg",
+                "channel_description": channel_dict.get("channel_description"),
             }
         )
+
+        if channel_dict.get("channel_banner_url"):
+            channel_dict["channel_banner_url"] = f"{art_base}/banner.jpg"
+        else:
+            channel_dict["channel_banner_url"] = None
+
+        if channel_dict.get("channel_thumb_url"):
+            channel_dict["channel_thumb_url"] = f"{art_base}/thumb.jpg"
+        else:
+            channel_dict["channel_thumb_url"] = None
+
+        if channel_dict.get("channel_tvart_url"):
+            channel_dict["channel_tvart_url"] = f"{art_base}/tvart.jpg"
+        else:
+            channel_dict["channel_tvart_url"] = None
 
         return dict(sorted(channel_dict.items()))
 
@@ -103,28 +115,24 @@ class SearchProcess:
         media_url = urllib.parse.quote(video_dict["media_url"])
         vid_last_refresh = date_parser(video_dict["vid_last_refresh"])
         published = date_parser(video_dict["published"])
-        vid_thumb_url = ThumbManager(video_id).vid_thumb_path()
         channel = self._process_channel(video_dict["channel"])
-
-        cache_root = EnvironmentSettings().get_cache_root()
-        media_root = EnvironmentSettings().get_media_root()
 
         if "subtitles" in video_dict:
             for idx, _ in enumerate(video_dict["subtitles"]):
                 url = video_dict["subtitles"][idx]["media_url"]
-                video_dict["subtitles"][idx][
-                    "media_url"
-                ] = f"{media_root}/{url}"
+                subtitle_url = f"/media/subtitle/{url}"
+                video_dict["subtitles"][idx]["media_url"] = subtitle_url
         else:
             video_dict["subtitles"] = []
 
         video_dict.update(
             {
                 "channel": channel,
-                "media_url": f"{media_root}/{media_url}",
+                "media_url": f"/media/stream/{media_url}",
                 "vid_last_refresh": vid_last_refresh,
                 "published": published,
-                "vid_thumb_url": f"{cache_root}/{vid_thumb_url}",
+                "vid_thumb_url": f"/media/thumb/video/{video_id}.jpg",
+                "description": video_dict.get("description"),
             }
         )
 
@@ -145,52 +153,74 @@ class SearchProcess:
 
         return dict(sorted(video_dict.items()))
 
-    @staticmethod
-    def _process_playlist(playlist_dict):
+    def _process_playlist(self, playlist_dict):
         """run on single playlist dict"""
-        playlist_id = playlist_dict["playlist_id"]
         playlist_last_refresh = date_parser(
             playlist_dict["playlist_last_refresh"]
         )
-        cache_root = EnvironmentSettings().get_cache_root()
-        playlist_thumbnail = f"{cache_root}/playlists/{playlist_id}.jpg"
+        playlist_thumbnail = self._playlist_thumb_vid_check(playlist_dict)
+        description = playlist_dict.get("playlist_description")
         playlist_dict.update(
             {
                 "playlist_thumbnail": playlist_thumbnail,
                 "playlist_last_refresh": playlist_last_refresh,
+                "playlist_description": description,
             }
         )
 
         return dict(sorted(playlist_dict.items()))
 
+    @staticmethod
+    def _playlist_thumb_vid_check(playlist_dict: dict):
+        """use first video in playlist if available
+        this is usually higher resolution"""
+        entries = playlist_dict.get("playlist_entries", [])
+        if len(entries) > 0 and entries[0]["downloaded"]:
+            first_vid_id = entries[0]["youtube_id"]
+            vid_path = ThumbManager(first_vid_id).vid_thumb_path(absolute=True)
+            if Path(vid_path).exists():
+                return f"/media/thumb/video/{first_vid_id}.jpg"
+
+        return f"/media/thumb/playlist/{playlist_dict['playlist_id']}.jpg"
+
     def _process_download(self, download_dict):
         """run on single download item"""
-        video_id = download_dict["youtube_id"]
-        cache_root = EnvironmentSettings().get_cache_root()
-        vid_thumb_url = ThumbManager(video_id).vid_thumb_path()
-        published = date_parser(download_dict["published"])
+        vid_thumb_url = None
+        if download_dict.get("vid_thumb_url"):
+            video_id = download_dict["youtube_id"]
+            vid_thumb_path = Path(
+                ThumbManager(item_id=video_id).vid_thumb_path(absolute=True)
+            )
+            if vid_thumb_path.exists():
+                vid_thumb_url = f"/media/thumb/video/{video_id}.jpg"
 
         download_dict.update(
             {
-                "vid_thumb_url": f"{cache_root}/{vid_thumb_url}",
-                "published": published,
+                "vid_thumb_url": vid_thumb_url,
+                "published": date_parser(download_dict["published"]),
             }
         )
         return dict(sorted(download_dict.items()))
 
     def _process_comment(self, comment_dict):
         """run on all comments, create reply thread"""
-        all_comments = comment_dict["comment_comments"]
-        processed_comments = []
+        comment_tree = []
+        lookup = {}
+        for comment in comment_dict["comment_comments"]:
+            comment = comment.copy()
+            comment["comment_replies"] = []
+            lookup[comment["comment_id"]] = comment
 
-        for comment in all_comments:
-            if comment["comment_parent"] == "root":
-                comment.update({"comment_replies": []})
-                processed_comments.append(comment)
+        for comment in lookup.values():
+            parent = comment.get("comment_parent")
+            if parent == "root":
+                comment_tree.append(comment)
             else:
-                processed_comments[-1]["comment_replies"].append(comment)
+                parent_node = lookup.get(parent)
+                if parent_node:
+                    parent_node["comment_replies"].append(comment)
 
-        return processed_comments
+        return comment_tree
 
     def _process_subtitle(self, result):
         """take complete result dict to extract highlight"""
@@ -201,8 +231,10 @@ class SearchProcess:
             subtitle_line = highlight.get("subtitle_line")[0]
             subtitle_dict.update({"subtitle_line": subtitle_line})
 
-        thumb_path = ThumbManager(subtitle_dict["youtube_id"]).vid_thumb_path()
-        subtitle_dict.update({"vid_thumb_url": f"/cache/{thumb_path}"})
+        video_id = subtitle_dict["youtube_id"]
+        subtitle_dict.update(
+            {"vid_thumb_url": f"/media/thumb/video/{video_id}.jpg"}
+        )
 
         return subtitle_dict
 

@@ -11,7 +11,7 @@ class PlaylistEntrySerializer(serializers.Serializer):
 
     youtube_id = serializers.CharField()
     title = serializers.CharField()
-    uploader = serializers.CharField()
+    uploader = serializers.CharField(allow_null=True)
     idx = serializers.IntegerField()
     downloaded = serializers.BooleanField()
 
@@ -22,12 +22,15 @@ class PlaylistSerializer(serializers.Serializer):
     playlist_active = serializers.BooleanField()
     playlist_channel = serializers.CharField()
     playlist_channel_id = serializers.CharField()
-    playlist_description = serializers.CharField()
+    playlist_description = serializers.CharField(
+        allow_null=True, required=False
+    )
     playlist_entries = PlaylistEntrySerializer(many=True)
     playlist_id = serializers.CharField()
     playlist_last_refresh = serializers.CharField()
     playlist_name = serializers.CharField()
     playlist_subscribed = serializers.BooleanField()
+    playlist_sort_order = serializers.ChoiceField(choices=["top", "bottom"])
     playlist_thumbnail = serializers.CharField()
     playlist_type = serializers.ChoiceField(choices=["regular", "custom"])
     _index = serializers.CharField(required=False)
@@ -45,7 +48,7 @@ class PlaylistListQuerySerializer(serializers.Serializer):
     """serialize playlist list query params"""
 
     channel = serializers.CharField(required=False)
-    subscribed = serializers.BooleanField(required=False)
+    subscribed = serializers.BooleanField(required=False, allow_null=True)
     type = serializers.ChoiceField(
         choices=["regular", "custom"], required=False
     )
@@ -68,7 +71,10 @@ class PlaylistBulkAddSerializer(serializers.Serializer):
 class PlaylistSingleUpdate(serializers.Serializer):
     """update state of single playlist"""
 
-    playlist_subscribed = serializers.BooleanField()
+    playlist_subscribed = serializers.BooleanField(required=False)
+    playlist_sort_order = serializers.ChoiceField(
+        choices=["top", "bottom"], required=False
+    )
 
 
 class PlaylistListCustomPostSerializer(serializers.Serializer):

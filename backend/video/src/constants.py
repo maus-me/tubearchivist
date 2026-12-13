@@ -11,6 +11,9 @@ class VideoTypeEnum(enum.Enum):
     SHORTS = "shorts"
     UNKNOWN = "unknown"
 
+    def __str__(self):
+        return self.value
+
     @classmethod
     def values(cls) -> list[str]:
         """value list"""
@@ -20,6 +23,11 @@ class VideoTypeEnum(enum.Enum):
     def values_known(cls) -> list[str]:
         """values known"""
         return [i.value for i in cls if i.value != "unknown"]
+
+    @classmethod
+    def known(cls):
+        """known members"""
+        return [i for i in cls if i.value != "unknown"]
 
 
 class SortEnum(enum.Enum):
@@ -31,6 +39,8 @@ class SortEnum(enum.Enum):
     LIKES = "stats.like_count"
     DURATION = "player.duration"
     MEDIASIZE = "media_size"
+    WIDTH = "streams.width"
+    HEIGHT = "streams.height"
 
     @classmethod
     def values(cls) -> list[str]:

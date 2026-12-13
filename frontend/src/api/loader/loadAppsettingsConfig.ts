@@ -5,7 +5,9 @@ export type AppSettingsConfigType = {
     channel_size: number | null;
     live_channel_size: number | null;
     shorts_channel_size: number | null;
+    playlist_size: number | null;
     auto_start: boolean;
+    extract_flat: boolean;
   };
   downloads: {
     limit_speed: number | null;
@@ -14,14 +16,14 @@ export type AppSettingsConfigType = {
     format: string | null;
     format_sort: string | null;
     add_metadata: boolean;
-    add_thumbnail: boolean;
     subtitle: string | null;
     subtitle_source: string | null;
     subtitle_index: boolean;
+    enable_trickplay: boolean;
     comment_max: string | null;
     comment_sort: string;
     cookie_import: boolean;
-    potoken: boolean;
+    pot_provider_url: string | null;
     throttledratelimit: number | null;
     extractor_lang: string | null;
     integrate_ryd: boolean;

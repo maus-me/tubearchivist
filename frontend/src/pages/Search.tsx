@@ -5,7 +5,7 @@ import VideoList from '../components/VideoList';
 import ChannelList from '../components/ChannelList';
 import PlaylistList from '../components/PlaylistList';
 import SubtitleList from '../components/SubtitleList';
-import { ViewStyles } from '../configuration/constants/ViewStyle';
+import { ViewStylesEnum } from '../configuration/constants/ViewStyle';
 import EmbeddableVideoPlayer from '../components/EmbeddableVideoPlayer';
 import SearchExampleQueries from '../components/SearchExampleQueries';
 import { useUserConfigStore } from '../stores/UserConfigStore';
@@ -61,9 +61,16 @@ const Search = () => {
   const isPlaylistQuery = queryType === 'playlist' || isSimpleQuery;
   const isFullTextQuery = queryType === 'full' || isSimpleQuery;
 
-  const isGridView = viewVideos === ViewStyles.grid;
+  const isGridView = viewVideos === ViewStylesEnum.Grid;
   const gridView = isGridView ? `boxed-${gridItems}` : '';
   const gridViewGrid = isGridView ? `grid-${gridItems}` : '';
+
+  const fetchResults = async (searchQuery: string) => {
+    const searchResults = await loadSearch(searchQuery);
+
+    setSearchResults(searchResults);
+    setRefresh(false);
+  };
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -77,18 +84,12 @@ const Search = () => {
 
   useEffect(() => {
     if (debouncedSearchTerm.trim() !== '') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchResults(debouncedSearchTerm);
     } else {
       setSearchResults(EmptySearchResponse);
     }
   }, [debouncedSearchTerm, refresh, videoId]);
-
-  const fetchResults = async (searchQuery: string) => {
-    const searchResults = await loadSearch(searchQuery);
-
-    setSearchResults(searchResults);
-    setRefresh(false);
-  };
 
   return (
     <>
@@ -125,7 +126,7 @@ const Search = () => {
               <div id="video-results" className={`video-list ${viewVideos} ${gridViewGrid}`}>
                 <VideoList
                   videoList={videoList}
-                  viewLayout={viewVideos}
+                  viewStyle={viewVideos}
                   refreshVideoList={setRefresh}
                 />
               </div>

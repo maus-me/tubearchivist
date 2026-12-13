@@ -10,19 +10,21 @@ from video.src.constants import VideoTypeEnum
 class DownloadItemSerializer(serializers.Serializer):
     """serialize download item"""
 
-    auto_start = serializers.BooleanField()
+    auto_start = serializers.BooleanField(required=False)
     channel_id = serializers.CharField()
     channel_indexed = serializers.BooleanField()
     channel_name = serializers.CharField()
     duration = serializers.CharField()
-    published = serializers.CharField()
-    status = serializers.ChoiceField(choices=["pending", "ignore"])
-    timestamp = serializers.IntegerField()
+    message = serializers.CharField(required=False)
+    published = serializers.CharField(allow_null=True)
+    status = serializers.ChoiceField(
+        choices=["pending", "ignore"], required=False
+    )
+    timestamp = serializers.IntegerField(allow_null=True)
     title = serializers.CharField()
-    vid_thumb_url = serializers.CharField()
+    vid_thumb_url = serializers.CharField(allow_null=True)
     vid_type = serializers.ChoiceField(choices=VideoTypeEnum.values())
     youtube_id = serializers.CharField()
-    message = serializers.CharField(required=False)
     _index = serializers.CharField(required=False)
     _score = serializers.IntegerField(required=False)
 
@@ -42,21 +44,30 @@ class DownloadListQuerySerializer(
     filter = serializers.ChoiceField(
         choices=["pending", "ignore"], required=False
     )
+    vid_type = serializers.ChoiceField(
+        choices=VideoTypeEnum.values_known(), required=False
+    )
     channel = serializers.CharField(required=False, help_text="channel ID")
     page = serializers.IntegerField(required=False)
+    q = serializers.CharField(required=False, help_text="Search Query")
+    error = serializers.BooleanField(required=False, allow_null=True)
 
 
 class DownloadListQueueDeleteQuerySerializer(serializers.Serializer):
     """serialize bulk delete download queue query string"""
 
     filter = serializers.ChoiceField(choices=["pending", "ignore"])
+    channel = serializers.CharField(required=False, help_text="channel ID")
+    vid_type = serializers.ChoiceField(
+        choices=VideoTypeEnum.values_known(), required=False
+    )
 
 
 class AddDownloadItemSerializer(serializers.Serializer):
     """serialize single item to add"""
 
     youtube_id = serializers.CharField()
-    status = serializers.ChoiceField(choices=["pending", "ignore-force"])
+    status = serializers.ChoiceField(choices=["pending"])
 
 
 class AddToDownloadListSerializer(serializers.Serializer):
@@ -69,14 +80,33 @@ class AddToDownloadQuerySerializer(serializers.Serializer):
     """add to queue query serializer"""
 
     autostart = serializers.BooleanField(required=False)
+    flat = serializers.BooleanField(required=False)
+    force = serializers.BooleanField(required=False)
+
+
+class BulkUpdateDowloadQuerySerializer(serializers.Serializer):
+    """serialize bulk update query"""
+
+    filter = serializers.ChoiceField(choices=["pending", "ignore", "priority"])
+    channel = serializers.CharField(required=False)
+    vid_type = serializers.ChoiceField(
+        choices=VideoTypeEnum.values_known(), required=False
+    )
+    error = serializers.BooleanField(required=False, allow_null=True)
+
+
+class BulkUpdateDowloadDataSerializer(serializers.Serializer):
+    """serialize data"""
+
+    status = serializers.ChoiceField(
+        choices=["pending", "ignore", "priority", "clear_error"]
+    )
 
 
 class DownloadQueueItemUpdateSerializer(serializers.Serializer):
     """update single download queue item"""
 
-    status = serializers.ChoiceField(
-        choices=["pending", "ignore", "ignore-force", "priority"]
-    )
+    status = serializers.ChoiceField(choices=["pending", "ignore", "priority"])
 
 
 class DownloadAggBucketSerializer(serializers.Serializer):

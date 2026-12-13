@@ -9,7 +9,11 @@ import VideoList from '../components/VideoList';
 import Pagination, { PaginationType } from '../components/Pagination';
 import ChannelOverview from '../components/ChannelOverview';
 import Linkify from '../components/Linkify';
-import { ViewStyleNames, ViewStyles } from '../configuration/constants/ViewStyle';
+import {
+  ViewStyleNames,
+  ViewStyleNamesType,
+  ViewStylesEnum,
+} from '../configuration/constants/ViewStyle';
 import updatePlaylistSubscription from '../api/actions/updatePlaylistSubscription';
 import deletePlaylist from '../api/actions/deletePlaylist';
 import Routes from '../configuration/routes/RouteList';
@@ -19,11 +23,18 @@ import updateWatchedState from '../api/actions/updateWatchedState';
 import ScrollToTopOnNavigate from '../components/ScrollToTop';
 import EmbeddableVideoPlayer from '../components/EmbeddableVideoPlayer';
 import Button from '../components/Button';
-import loadVideoListByFilter from '../api/loader/loadVideoListByPage';
+import loadVideoListByFilter, {
+  VideoTypes,
+  WatchTypes,
+  WatchTypesEnum,
+} from '../api/loader/loadVideoListByPage';
 import useIsAdmin from '../functions/useIsAdmin';
 import { useUserConfigStore } from '../stores/UserConfigStore';
 import { ApiResponseType } from '../functions/APIClient';
 import NotFound from './NotFound';
+import updatePlaylistSortOrder from '../api/actions/updatePlaylistSortOrder';
+import { useFilterBarTempConf } from '../stores/FilterbarTempConf';
+import { HideWatchedType, HideWatchedName } from '../configuration/constants/HideWatched';
 
 export type VideoResponseType = {
   data?: VideoType[];
@@ -37,6 +48,7 @@ const Playlist = () => {
   const videoId = searchParams.get('videoId');
 
   const { userConfig } = useUserConfigStore();
+  const { filterHeight } = useFilterBarTempConf();
   const { currentPage, setCurrentPage } = useOutletContext() as OutletContextType;
   const isAdmin = useIsAdmin();
 
@@ -60,12 +72,11 @@ const Playlist = () => {
 
   const palylistEntries = playlistResponseData?.playlist_entries;
   const videoArchivedCount = Number(palylistEntries?.filter(video => video.downloaded).length);
-  const videoInPlaylistCount = pagination?.total_hits;
+  const videoInPlaylistCount = Number(palylistEntries?.length);
 
-  const view = userConfig.view_style_home;
+  const viewStyle = userConfig.view_style_home; // its a list of videos, so view_style_home
   const gridItems = userConfig.grid_items;
-  const hideWatched = userConfig.hide_watched;
-  const isGridView = view === ViewStyles.grid;
+  const isGridView = viewStyle === ViewStylesEnum.Grid || ViewStylesEnum.Table;
   const gridView = isGridView ? `boxed-${gridItems}` : '';
   const gridViewGrid = isGridView ? `grid-${gridItems}` : '';
 
@@ -75,7 +86,14 @@ const Playlist = () => {
       const video = await loadVideoListByFilter({
         playlist: playlistId,
         page: currentPage,
-        watch: hideWatched ? 'unwatched' : undefined,
+        watch:
+          userConfig.hide_watched_playlist === null
+            ? null
+            : ((userConfig.hide_watched_playlist
+                ? WatchTypesEnum.Watched
+                : WatchTypesEnum.Unwatched) as WatchTypes),
+        type: userConfig.vid_type_filter as VideoTypes,
+        height: filterHeight,
       });
 
       setPlaylistResponse(playlist);
@@ -90,10 +108,11 @@ const Playlist = () => {
       }
       setRefresh(false);
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     playlistId,
-    userConfig.hide_watched,
+    userConfig.hide_watched_playlist,
+    userConfig.vid_type_filter,
+    filterHeight,
     refresh,
     currentPage,
     pagination?.current_page,
@@ -173,6 +192,7 @@ const Playlist = () => {
                       <a
                         href={`https://www.youtube.com/playlist?list=${playlist.playlist_id}`}
                         target="_blank"
+                        rel="noopener noreferrer"
                       >
                         Active
                       </a>
@@ -264,7 +284,7 @@ const Playlist = () => {
                       onClick={async () => {
                         setReindex(true);
 
-                        await queueReindex(playlist.playlist_id, 'playlist');
+                        await queueReindex([playlist.playlist_id], 'playlist');
                       }}
                     />
                   )}{' '}
@@ -274,16 +294,43 @@ const Playlist = () => {
                     onClick={async () => {
                       setReindex(true);
 
-                      await queueReindex(playlist.playlist_id, 'playlist', true);
+                      await queueReindex([playlist.playlist_id], 'playlist', true);
                     }}
                   />
+                </div>
+              )}
+              {playlist.playlist_type !== 'custom' && (
+                <div className="toggle">
+                  <span>Switch sort order:</span>
+                  <div className="toggleBox">
+                    <input
+                      id="playlist_sort_order"
+                      type="checkbox"
+                      checked={playlist.playlist_sort_order === 'bottom'}
+                      onChange={async () => {
+                        const newSortOrder =
+                          playlist.playlist_sort_order === 'top' ? 'bottom' : 'top';
+                        await updatePlaylistSortOrder(playlist.playlist_id, newSortOrder);
+                        setRefresh(true);
+                      }}
+                    />
+                    {playlist.playlist_sort_order === 'bottom' ? (
+                      <label htmlFor="" className="onbtn">
+                        On
+                      </label>
+                    ) : (
+                      <label htmlFor="" className="ofbtn">
+                        Off
+                      </label>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        {playlist.playlist_description !== 'False' && (
+        {playlist.playlist_description !== null && (
           <div className="description-box">
             <p
               id={descriptionExpanded ? 'text-expand-expanded' : 'text-expand'}
@@ -303,26 +350,33 @@ const Playlist = () => {
 
       <div className={`boxed-content ${gridView}`}>
         <Filterbar
-          hideToggleText="Hide watched videos:"
-          viewStyleName={ViewStyleNames.playlist}
+          viewStyle={ViewStyleNames.Home as ViewStyleNamesType} // its a list of videos, so ViewStyleNames.Home
+          hideWatched={HideWatchedName.Playlist as HideWatchedType}
           showSort={false}
+          showTypeFilter={true}
+          refreshVideoList={setRefresh}
         />
       </div>
 
       <EmbeddableVideoPlayer videoId={videoId} />
 
       <div className={`boxed-content ${gridView}`}>
-        <div className={`video-list ${view} ${gridViewGrid}`}>
+        <div className={`video-list ${viewStyle} ${gridViewGrid}`}>
+          <VideoList
+            videoList={videos}
+            viewStyle={viewStyle}
+            playlistId={playlistId}
+            showReorderButton={isCustomPlaylist}
+            refreshVideoList={setRefresh}
+          />
           {videoInPlaylistCount === 0 && (
             <>
-              <h2>No videos found...</h2>
               {isCustomPlaylist && (
                 <p>
-                  Try going to the <a href="{% url 'home' %}">home page</a> to add videos to this
+                  Try going to the <Link to={Routes.Home}>home page</Link> to add videos to this
                   playlist.
                 </p>
               )}
-
               {!isCustomPlaylist && (
                 <p>
                   Try going to the <Link to={Routes.Downloads}>downloads page</Link> to start the
@@ -330,15 +384,6 @@ const Playlist = () => {
                 </p>
               )}
             </>
-          )}
-          {videoInPlaylistCount !== 0 && (
-            <VideoList
-              videoList={videos}
-              viewLayout={view}
-              playlistId={playlistId}
-              showReorderButton={isCustomPlaylist}
-              refreshVideoList={setRefresh}
-            />
           )}
         </div>
       </div>

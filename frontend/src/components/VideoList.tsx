@@ -1,23 +1,35 @@
-import { VideoType, ViewLayoutType } from '../pages/Home';
+import { ViewStylesEnum, ViewStylesType } from '../configuration/constants/ViewStyle';
+import { VideoType } from '../pages/Home';
 import VideoListItem from './VideoListItem';
+import VideoListItemTable from './VideoListItemTable';
+import LoadingIndicator from './LoadingIndicator';
 
 type VideoListProps = {
   videoList: VideoType[] | undefined;
-  viewLayout: ViewLayoutType;
+  viewStyle: ViewStylesType;
   playlistId?: string;
   showReorderButton?: boolean;
+  allowInlinePlay?: boolean;
   refreshVideoList: (refresh: boolean) => void;
 };
 
 const VideoList = ({
   videoList,
-  viewLayout,
+  viewStyle,
   playlistId,
   showReorderButton = false,
+  allowInlinePlay = true,
   refreshVideoList,
 }: VideoListProps) => {
-  if (!videoList || videoList.length === 0) {
-    return <p>No videos found.</p>;
+  if (!videoList) {
+    return <LoadingIndicator />;
+  }
+  if (videoList.length === 0) {
+    return <h2>No videos found...</h2>;
+  }
+
+  if (viewStyle === ViewStylesEnum.Table) {
+    return <VideoListItemTable videoList={videoList} viewStyle={viewStyle} />;
   }
 
   return (
@@ -27,9 +39,10 @@ const VideoList = ({
           <VideoListItem
             key={video.youtube_id}
             video={video}
-            viewLayout={viewLayout}
+            viewStyle={viewStyle}
             playlistId={playlistId}
             showReorderButton={showReorderButton}
+            allowInlinePlay={allowInlinePlay}
             refreshVideoList={refreshVideoList}
           />
         );

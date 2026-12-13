@@ -4,17 +4,26 @@ import Routes from '../configuration/routes/RouteList';
 import Pagination from '../components/Pagination';
 import loadVideoListByFilter, {
   VideoListByFilterResponseType,
+  VideoTypes,
+  WatchTypes,
+  WatchTypesEnum,
 } from '../api/loader/loadVideoListByPage';
 import VideoList from '../components/VideoList';
 import { ChannelType } from './Channels';
 import { OutletContextType } from './Base';
 import Filterbar from '../components/Filterbar';
-import { ViewStyleNames, ViewStyles } from '../configuration/constants/ViewStyle';
+import {
+  ViewStyleNames,
+  ViewStyleNamesType,
+  ViewStylesEnum,
+} from '../configuration/constants/ViewStyle';
 import ScrollToTopOnNavigate from '../components/ScrollToTop';
 import EmbeddableVideoPlayer from '../components/EmbeddableVideoPlayer';
 import { SponsorBlockType } from './Video';
 import { useUserConfigStore } from '../stores/UserConfigStore';
 import { ApiResponseType } from '../functions/APIClient';
+import { useFilterBarTempConf } from '../stores/FilterbarTempConf';
+import { HideWatchedName, HideWatchedType } from '../configuration/constants/HideWatched';
 
 export type PlayerType = {
   watched: boolean;
@@ -49,10 +58,17 @@ export type Subtitles = {
   media_url: string;
 };
 
+export type VideoChapter = {
+  startTime: number;
+  endTime: number;
+  text: string;
+};
+
 export type VideoType = {
   active: boolean;
   category: string[];
   channel: ChannelType;
+  chapters?: VideoChapter[];
   date_downloaded: number;
   description: string;
   comment_count?: number;
@@ -63,12 +79,11 @@ export type VideoType = {
   sponsorblock?: SponsorBlockType;
   playlist: string[];
   stats: StatsType;
-  streams: StreamType[];
+  streams: StreamType[] | undefined;
   subtitles: Subtitles[];
   tags: string[];
   title: string;
   vid_last_refresh: string;
-  vid_thumb_base64: boolean;
   vid_thumb_url: string;
   vid_type: string;
   youtube_id: string;
@@ -81,7 +96,6 @@ export type DownloadsType = {
   format: boolean;
   format_sort: boolean;
   add_metadata: boolean;
-  add_thumbnail: boolean;
   subtitle: boolean;
   subtitle_source: boolean;
   subtitle_index: boolean;
@@ -99,10 +113,6 @@ export type ConfigType = {
   downloads: DownloadsType;
 };
 
-export type SortByType = 'published' | 'downloaded' | 'views' | 'likes' | 'duration' | 'mediasize';
-export type SortOrderType = 'asc' | 'desc';
-export type ViewLayoutType = 'grid' | 'list';
-
 const Home = () => {
   const { userConfig } = useUserConfigStore();
   const { currentPage, setCurrentPage } = useOutletContext() as OutletContextType;
@@ -116,6 +126,8 @@ const Home = () => {
   const [continueVideoResponse, setContinueVideoResponse] =
     useState<ApiResponseType<VideoListByFilterResponseType>>();
 
+  const { filterHeight } = useFilterBarTempConf();
+
   const { data: videoResponseData } = videoResponse ?? {};
   const { data: continueVideoResponseData } = continueVideoResponse ?? {};
 
@@ -125,17 +137,25 @@ const Home = () => {
 
   const hasVideos = videoResponseData?.data?.length !== 0;
 
-  const isGridView = userConfig.view_style_home === ViewStyles.grid;
+  const isGridView = userConfig.view_style_home === ViewStylesEnum.Grid || ViewStylesEnum.Table;
   const gridView = isGridView ? `boxed-${userConfig.grid_items}` : '';
   const gridViewGrid = isGridView ? `grid-${userConfig.grid_items}` : '';
+  const isTableView = userConfig.view_style_home === ViewStylesEnum.Table;
 
   useEffect(() => {
     (async () => {
       const videos = await loadVideoListByFilter({
         page: currentPage,
-        watch: userConfig.hide_watched ? 'unwatched' : undefined,
+        watch:
+          userConfig.hide_watched === null
+            ? null
+            : ((userConfig.hide_watched
+                ? WatchTypesEnum.Watched
+                : WatchTypesEnum.Unwatched) as WatchTypes),
+        type: userConfig.vid_type_filter as VideoTypes,
         sort: userConfig.sort_by,
         order: userConfig.sort_order,
+        height: filterHeight,
       });
 
       try {
@@ -155,6 +175,8 @@ const Home = () => {
     userConfig.sort_by,
     userConfig.sort_order,
     userConfig.hide_watched,
+    userConfig.vid_type_filter,
+    filterHeight,
     currentPage,
     pagination?.current_page,
     videoId,
@@ -168,7 +190,7 @@ const Home = () => {
       <EmbeddableVideoPlayer videoId={videoId} />
 
       <div className={`boxed-content ${gridView}`}>
-        {continueVideos && continueVideos.length > 0 && (
+        {continueVideos && continueVideos.length > 0 && !isTableView && (
           <>
             <div className="title-bar">
               <h1>Continue Watching</h1>
@@ -176,7 +198,7 @@ const Home = () => {
             <div className={`video-list ${userConfig.view_style_home} ${gridViewGrid}`}>
               <VideoList
                 videoList={continueVideos}
-                viewLayout={userConfig.view_style_home}
+                viewStyle={userConfig.view_style_home}
                 refreshVideoList={setRefreshVideoList}
               />
             </div>
@@ -187,28 +209,27 @@ const Home = () => {
           <h1>Recent Videos</h1>
         </div>
 
-        <Filterbar hideToggleText="Show unwatched only:" viewStyleName={ViewStyleNames.home} />
+        <Filterbar
+          viewStyle={ViewStyleNames.Home as ViewStyleNamesType}
+          hideWatched={HideWatchedName.Home as HideWatchedType}
+          showTypeFilter={true}
+          refreshVideoList={setRefreshVideoList}
+        />
       </div>
 
       <div className={`boxed-content ${gridView}`}>
         <div className={`video-list ${userConfig.view_style_home} ${gridViewGrid}`}>
+          <VideoList
+            videoList={videoList}
+            viewStyle={userConfig.view_style_home}
+            refreshVideoList={setRefreshVideoList}
+          />
           {!hasVideos && (
-            <>
-              <h2>No videos found...</h2>
-              <p>
-                If you've already added a channel or playlist, try going to the{' '}
-                <Link to={Routes.Downloads}>downloads page</Link> to start the scan and download
-                tasks.
-              </p>
-            </>
-          )}
-
-          {hasVideos && (
-            <VideoList
-              videoList={videoList}
-              viewLayout={userConfig.view_style_home}
-              refreshVideoList={setRefreshVideoList}
-            />
+            <p>
+              If you've already added a channel or playlist, try going to the{' '}
+              <Link to={Routes.Downloads}>downloads page</Link> to start the scan and download
+              tasks.
+            </p>
           )}
         </div>
       </div>

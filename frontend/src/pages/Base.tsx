@@ -1,8 +1,8 @@
-import { Outlet, useLoaderData, useLocation, useSearchParams } from 'react-router-dom';
+import { Outlet, useLoaderData, useSearchParams } from 'react-router-dom';
 import Footer from '../components/Footer';
-import useColours from '../configuration/colours/useColours';
+import Colours from '../configuration/colours/Colours';
 import { UserConfigType } from '../api/actions/updateUserConfig';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 import Navigation from '../components/Navigation';
 import { useAuthStore } from '../stores/AuthDataStore';
 import { useUserConfigStore } from '../stores/UserConfigStore';
@@ -36,21 +36,15 @@ export type OutletContextType = {
 };
 
 const Base = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { setAuth } = useAuthStore();
   const { setUserConfig } = useUserConfigStore();
   const { setUserAccount } = useUserAccountStore();
   const { setAppSettingsConfig } = useAppSettingsStore();
 
   const { userConfig, userAccount, appSettings, auth } = useLoaderData() as BaseLoaderData;
-
-  const location = useLocation();
-
-  const searchParams = new URLSearchParams(location.search);
-
   const currentPageFromUrl = Number(searchParams.get('page'));
-
-  const [currentPage, setCurrentPage] = useState(currentPageFromUrl);
-  const [, setSearchParams] = useSearchParams();
+  const currentPage = Number.isNaN(currentPageFromUrl) ? 0 : currentPageFromUrl;
 
   useEffect(() => {
     setAuth(auth);
@@ -61,41 +55,24 @@ const Base = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    if (currentPageFromUrl !== currentPage) {
-      setCurrentPage(0);
-    }
-
-    // This should only be executed when location.pathname changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname]);
-
-  useEffect(() => {
-    if (currentPageFromUrl !== currentPage) {
-      setCurrentPage(currentPageFromUrl);
-    }
-
-    // This should only be executed when currentPageFromUrl changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPageFromUrl]);
-
-  useEffect(() => {
-    if (currentPageFromUrl !== currentPage) {
+  const setCurrentPage = useCallback(
+    (page: number) => {
       setSearchParams(params => {
-        params.set('page', currentPage.toString());
+        if (page === 0) {
+          params.delete('page');
+        } else {
+          params.set('page', page.toString());
+        }
 
         return params;
       });
-    }
-
-    // This should only be executed when currentPage changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage]);
-
-  useColours();
+    },
+    [setSearchParams],
+  );
 
   return (
     <>
+      <Colours />
       <div className="main-content">
         <Navigation />
         {/** Outlet: https://reactrouter.com/en/main/components/outlet */}

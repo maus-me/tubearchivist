@@ -21,7 +21,9 @@ class SubscriptionsConfigType(TypedDict):
     channel_size: int
     live_channel_size: int
     shorts_channel_size: int
+    playlist_size: int
     auto_start: bool
+    extract_flat: bool
 
 
 class DownloadsConfigType(TypedDict):
@@ -33,14 +35,14 @@ class DownloadsConfigType(TypedDict):
     format: str | None
     format_sort: str | None
     add_metadata: bool
-    add_thumbnail: bool
     subtitle: str | None
     subtitle_source: Literal["user", "auto"] | None
     subtitle_index: bool
+    enable_trickplay: bool
     comment_max: str | None
     comment_sort: Literal["top", "new"] | None
     cookie_import: bool
-    potoken: bool
+    pot_provider_url: str | None
     throttledratelimit: int | None
     extractor_lang: str | None
     integrate_ryd: bool
@@ -72,7 +74,9 @@ class AppConfig:
             "channel_size": 50,
             "live_channel_size": 50,
             "shorts_channel_size": 50,
+            "playlist_size": 50,
             "auto_start": False,
+            "extract_flat": False,
         },
         "downloads": {
             "limit_speed": None,
@@ -81,14 +85,14 @@ class AppConfig:
             "format": None,
             "format_sort": None,
             "add_metadata": False,
-            "add_thumbnail": False,
             "subtitle": None,
             "subtitle_source": None,
             "subtitle_index": False,
+            "enable_trickplay": False,
             "comment_max": None,
             "comment_sort": "top",
             "cookie_import": False,
-            "potoken": False,
+            "pot_provider_url": None,
             "throttledratelimit": None,
             "extractor_lang": None,
             "integrate_ryd": False,
@@ -129,14 +133,17 @@ class AppConfig:
             print(response)
 
         self.config = new_config
+        self.post_process_updated(data)
 
         return new_config
 
     def post_process_updated(self, data: dict) -> None:
         """apply hooks for some config keys"""
-        for config_value, updated_value in data:
-            if config_value == "application.enable_snapshot" and updated_value:
-                ElasticSnapshot().setup()
+        snapshot_conf = data.get("application", {}).get("enable_snapshot")
+        if snapshot_conf is True:
+            ElasticSnapshot().setup()
+        elif snapshot_conf is False:
+            ElasticSnapshot().teardown()
 
     @staticmethod
     def _fail_message(message_line):
@@ -175,6 +182,34 @@ class AppConfig:
 
         return updated
 
+    def clear_old_keys(self) -> list[str]:
+        """clear old unused keys"""
+        cleared = []
+        for key in list(self.config.keys()):
+            if key not in self.CONFIG_DEFAULTS:
+                # complete key removed
+                value = self.config.pop(key)
+                cleared.append(str({key: value}))
+                continue
+
+            expected_keys = set(
+                self.CONFIG_DEFAULTS[key].keys()  # type: ignore
+            )
+            is_keys = set(list(self.config[key].keys()))
+
+            for to_delete in is_keys - expected_keys:
+                self.config[key].pop(to_delete)
+                cleared.append(f"{key}.{to_delete}")
+
+        if not cleared:
+            return []
+
+        response, status_code = ElasticWrap(self.ES_PATH).post(self.config)
+        if not status_code == 200:
+            print(response)
+
+        return cleared
+
 
 class ReleaseVersion:
     """compare local version with remote version"""
@@ -209,7 +244,9 @@ class ReleaseVersion:
     def get_remote_version(self) -> None:
         """read version from remote"""
         sleep(randint(0, 60))
-        response = requests.get(self.REMOTE_URL, timeout=20).json()
+        response = requests.get(
+            self.REMOTE_URL, timeout=20, headers=settings.TA_USERAGENT
+        ).json()
         self.remote_version = response["release_version"]
         self.is_breaking = response["breaking_changes"]
 

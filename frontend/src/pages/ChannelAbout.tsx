@@ -8,7 +8,6 @@ import Routes from '../configuration/routes/RouteList';
 import queueReindex, { ReindexType, ReindexTypeEnum } from '../api/actions/queueReindex';
 import formatDate from '../functions/formatDates';
 import PaginationDummy from '../components/PaginationDummy';
-import FormattedNumber from '../components/FormattedNumber';
 import Button from '../components/Button';
 import updateChannelOverwrites from '../api/actions/updateChannelOverwrite';
 import useIsAdmin from '../functions/useIsAdmin';
@@ -130,7 +129,11 @@ const ChannelAbout = () => {
               {channel.channel_active && (
                 <p>
                   Youtube:{' '}
-                  <a href={`https://www.youtube.com/channel/${channel.channel_id}`} target="_blank">
+                  <a
+                    href={`https://www.youtube.com/channel/${channel.channel_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     Active
                   </a>
                 </p>
@@ -141,10 +144,6 @@ const ChannelAbout = () => {
 
           <div className="info-box-item">
             <div>
-              {channel.channel_views > 0 && (
-                <FormattedNumber text="Channel views:" number={channel.channel_views} />
-              )}
-
               {isAdmin && (
                 <>
                   <div className="button-box">
@@ -184,7 +183,7 @@ const ChannelAbout = () => {
                         label="Reindex"
                         title={`Reindex Channel ${channel.channel_name}`}
                         onClick={async () => {
-                          await queueReindex(channelId, ReindexTypeEnum.channel as ReindexType);
+                          await queueReindex([channelId], ReindexTypeEnum.channel as ReindexType);
 
                           setReindex(true);
                           setStartNotification(true);
@@ -195,7 +194,7 @@ const ChannelAbout = () => {
                         title={`Reindex Videos of ${channel.channel_name}`}
                         onClick={async () => {
                           await queueReindex(
-                            channelId,
+                            [channelId],
                             ReindexTypeEnum.channel as ReindexType,
                             true,
                           );
@@ -316,7 +315,7 @@ const ChannelAbout = () => {
                 <div>
                   <p>
                     Overwrite{' '}
-                    <a href="https://sponsor.ajay.app/" target="_blank">
+                    <a href="https://sponsor.ajay.app/" target="_blank" rel="noopener noreferrer">
                       SponsorBlock
                     </a>
                   </p>

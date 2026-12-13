@@ -4,16 +4,18 @@ functionality:
 - index and update in es
 """
 
+import json
 import os
 from datetime import datetime
 
 import requests
 from channel.src import index as ta_channel
 from common.src.env_settings import EnvironmentSettings
-from common.src.es_connect import ElasticWrap
 from common.src.helper import get_duration_sec, get_duration_str, randomizor
 from common.src.index_generic import YouTubeItem
 from django.conf import settings
+from download.src.thumbnails import ThumbManager
+from mutagen.mp4 import MP4, MP4MetadataError
 from playlist.src import index as ta_playlist
 from ryd_client import ryd_client
 from user.src.user_config import UserConfig
@@ -48,11 +50,28 @@ class SponsorBlock:
 
     def get_timestamps(self, youtube_id):
         """get timestamps from the API"""
-        url = f"{self.API}/skipSegments?videoID={youtube_id}"
+        url = f"{self.API}/skipSegments"
         headers = {"User-Agent": self.user_agent}
+        categories = [
+            "sponsor",
+            "selfpromo",
+            "interaction",
+            "intro",
+            "outro",
+            "preview",
+            "music_offtopic",
+            "poi_highlight",
+            "filler",
+        ]
+        params = {
+            "videoID": youtube_id,
+            "category": categories,
+        }
         print(f"{youtube_id}: get sponsorblock timestamps")
         try:
-            response = requests.get(url, headers=headers, timeout=10)
+            response = requests.get(
+                url, headers=headers, params=params, timeout=10
+            )
         except (requests.ReadTimeout, requests.ConnectionError) as err:
             print(f"{youtube_id}: sponsorblock API error: {str(err)}")
             return False
@@ -75,8 +94,16 @@ class SponsorBlock:
 
     def _get_sponsor_dict(self, all_segments):
         """format and process response"""
-        _ = [i.pop("description", None) for i in all_segments]
         has_unlocked = not any(i.get("locked") for i in all_segments)
+
+        # Set only sponsor to skip (retain legacy behaviour)
+        categories_skip = ["sponsor"]
+        for segment in all_segments:
+            segment_category = segment["category"]
+            if segment_category in categories_skip:
+                segment["actionType"] = "skip"
+            else:
+                segment["actionType"] = "none"
 
         sponsor_dict = {
             "last_refresh": self.last_refresh,
@@ -133,7 +160,13 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
 
     def build_json(self, youtube_meta_overwrite=False, media_path=False):
         """build json dict of video"""
-        self.get_from_youtube()
+        try:
+            self.get_from_youtube()
+        except Exception:  # pylint: disable=broad-except
+            if not youtube_meta_overwrite:
+                # only raise if we don't have youtube_meta_overwrite
+                raise
+
         if not self.youtube_meta and not youtube_meta_overwrite:
             return
 
@@ -171,30 +204,50 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
     def process_youtube_meta(self):
         """extract relevant fields from youtube"""
         self._validate_id()
-        # extract
         self.channel_id = self.youtube_meta["channel_id"]
+        last_refresh = int(datetime.now().timestamp())
+        self.json_data = {
+            "active": True,
+            "category": self.youtube_meta.get("categories", []),
+            "date_downloaded": last_refresh,
+            "published": self._build_published(),
+            "tags": self.youtube_meta.get("tags", []),
+            "title": self.youtube_meta["title"],
+            "vid_last_refresh": last_refresh,
+            "vid_thumb_url": self.youtube_meta["thumbnail"],
+            "vid_type": self.video_type.value,
+            "youtube_id": self.youtube_id,
+            "chapters": self.youtube_meta.get("chapters") or [],
+        }
+
+        if description := self.youtube_meta.get("description"):
+            self.json_data["description"] = description
+
+    def _build_published(self) -> int | str:
+        """build published date or timestamp"""
+        timestamp = self.youtube_meta.get("timestamp")
+        if timestamp and isinstance(timestamp, int):
+            return timestamp
+
+        if timestamp and isinstance(timestamp, float):
+            return int(timestamp)
+
+        if timestamp and isinstance(timestamp, str):
+            try:
+                # scientific string
+                return int(float(timestamp))
+            except (TypeError, ValueError):
+                pass
+
         upload_date = self.youtube_meta["upload_date"]
+        if not upload_date:
+            raise ValueError(
+                f"Could not extract published date for {self.youtube_id}"
+            )
         upload_date_time = datetime.strptime(upload_date, "%Y%m%d")
         published = upload_date_time.strftime("%Y-%m-%d")
-        last_refresh = int(datetime.now().timestamp())
-        # base64_blur = ThumbManager().get_base64_blur(self.youtube_id)
-        base64_blur = False
-        # build json_data basics
-        self.json_data = {
-            "title": self.youtube_meta["title"],
-            "description": self.youtube_meta.get("description", ""),
-            "category": self.youtube_meta.get("categories", []),
-            "vid_thumb_url": self.youtube_meta["thumbnail"],
-            "vid_thumb_base64": base64_blur,
-            "tags": self.youtube_meta.get("tags", []),
-            "published": published,
-            "vid_last_refresh": last_refresh,
-            "date_downloaded": last_refresh,
-            "youtube_id": self.youtube_id,
-            # Using .value to make json encodable
-            "vid_type": self.video_type.value,
-            "active": True,
-        }
+
+        return published
 
     def _validate_id(self):
         """validate expected video ID, raise value error on mismatch"""
@@ -218,10 +271,10 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
     def _add_stats(self):
         """add stats dicst to json_data"""
         stats = {
-            "view_count": self.youtube_meta.get("view_count", 0),
-            "like_count": self.youtube_meta.get("like_count", 0),
-            "dislike_count": self.youtube_meta.get("dislike_count", 0),
-            "average_rating": self.youtube_meta.get("average_rating", 0),
+            "view_count": self.youtube_meta.get("view_count") or 0,
+            "like_count": self.youtube_meta.get("like_count") or 0,
+            "dislike_count": self.youtube_meta.get("dislike_count") or 0,
+            "average_rating": self.youtube_meta.get("average_rating") or 0,
         }
         self.json_data.update({"stats": stats})
 
@@ -251,9 +304,9 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
         self.json_data.update(
             {
                 "player": {
-                    "watched": False,
                     "duration": duration,
                     "duration_str": get_duration_str(duration),
+                    "watched": False,
                 }
             }
         )
@@ -276,6 +329,17 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
             self.json_data["youtube_id"] + ".mp4",
         )
 
+    def get_file_path(self):
+        """get filepath on filesystem of video"""
+        if not self.json_data or not self.json_data.get("media_url"):
+            raise ValueError("file path not available")
+
+        video_base = EnvironmentSettings.MEDIA_DIR
+        media_url = self.json_data.get("media_url")
+        file_path = os.path.join(video_base, media_url)
+
+        return file_path
+
     def delete_media_file(self):
         """delete video file, meta data"""
         print(f"{self.youtube_id}: delete video")
@@ -283,13 +347,11 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
         if not self.json_data:
             raise FileNotFoundError
 
-        video_base = EnvironmentSettings.MEDIA_DIR
-        media_url = self.json_data.get("media_url")
-        file_path = os.path.join(video_base, media_url)
+        file_path = self.get_file_path()
         try:
             os.remove(file_path)
         except FileNotFoundError:
-            print(f"{self.youtube_id}: failed {media_url}, continue.")
+            print(f"{self.youtube_id}: failed {file_path}, continue.")
 
         self.del_in_playlists()
         self.del_in_es()
@@ -342,8 +404,8 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
             return
 
         dislikes = {
-            "dislike_count": result.get("dislikes", 0),
-            "average_rating": result.get("rating", 0),
+            "dislike_count": result.get("dislikes") or 0,
+            "average_rating": result.get("rating") or 0,
         }
         self.json_data["stats"].update(dislikes)
 
@@ -358,6 +420,10 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
         if self.offline_import and subtitle_files:
             indexed = self._offline_subtitles(subtitle_files)
             self.json_data["subtitles"] = indexed
+            return
+
+        if not self.youtube_meta:
+            print(f"{self.youtube_id}: skip subtitle check without metadata")
             return
 
         handler = YoutubeSubtitle(self)
@@ -375,7 +441,7 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
             subtitle_media_url = f"{base_name}.{lang}.vtt"
             to_add = {
                 "ext": "vtt",
-                "url": False,
+                "url": None,
                 "name": lang,
                 "lang": lang,
                 "source": "file",
@@ -385,20 +451,102 @@ class YoutubeVideo(YouTubeItem, YoutubeSubtitle):
 
         return subtitles
 
-    def update_media_url(self):
-        """update only media_url in es for reindex channel rename"""
-        data = {"doc": {"media_url": self.json_data["media_url"]}}
-        path = f"{self.index_name}/_update/{self.youtube_id}"
-        _, _ = ElasticWrap(path).post(data=data)
+    def embed_metadata(self):
+        """embed metadata for video"""
+        if not self.json_data:
+            self.get_from_es()
+
+        if not self.json_data:
+            print(f"{self.youtube_id}: skip embed, video not indexed")
+            return
+
+        if self.config["downloads"].get("add_metadata"):
+            try:
+                self._embed_text_data()
+                self._embed_artwork()
+            except MP4MetadataError as err:
+                print(f"{self.youtube_id}: embed failed: '{str(err)}'")
+
+    def _embed_text_data(self):
+        """embed text metadata"""
+        print(f"{self.youtube_id}: embed metadata")
+        file_path = self.get_file_path()
+        if not os.path.exists(file_path):
+            print(f"{self.youtube_id}: skip embed, file not found")
+            return
+
+        title = self.json_data["title"]
+        artist = self.json_data["channel"]["channel_name"]
+        description = self.json_data.get("description", "")
+        to_embed = self._get_to_embed()
+
+        video = MP4(file_path)
+        video["\xa9nam"] = [title]  # title
+        video["\xa9ART"] = [artist]  # artist
+        if description:
+            video["desc"] = [description]  # description
+            video["ldes"] = [description]  # synopsis
+
+        video["----:com.tubearchivist:ta"] = [to_embed.encode("utf-8")]
+        video.save()
+
+    def _get_to_embed(self) -> str:
+        """get metadata json str to embed"""
+        comments = None
+        if self.json_data.get("comment_count"):
+            comments = Comments(self.youtube_id).get_es_comments()
+
+        subtitles = None
+        if self.json_data.get("subtitles"):
+            subtitles = YoutubeSubtitle(video=self).get_es_subtitles()
+
+        playlists = None
+        if self.json_data.get("playlist"):
+            playlists = []
+            for playlist_id in self.json_data["playlist"]:
+                playlist = ta_playlist.YoutubePlaylist(playlist_id)
+                playlist.get_from_es()
+                playlists.append(playlist.json_data)
+
+        to_embed = json.dumps(
+            {
+                "video": self.json_data,
+                "comments": comments,
+                "subtitles": subtitles,
+                "playlists": playlists,
+                "version": settings.TA_VERSION,
+            }
+        )
+
+        return to_embed
+
+    def _embed_artwork(self):
+        """embed artwork"""
+        print(f"{self.youtube_id}: embed artwork")
+        ThumbManager(self.youtube_id).embed_video_art(self.json_data)
 
 
 def index_new_video(youtube_id, video_type=VideoTypeEnum.VIDEOS):
     """combined classes to create new video in index"""
+    from appsettings.src.reindex import Reindex
+
     video = YoutubeVideo(youtube_id, video_type=video_type)
+    video.get_from_es(print_error=False)
+    if video.json_data:
+        # reindex only for force redownload
+        video = Reindex().reindex_single_video(
+            youtube_id=youtube_id, from_download=True
+        )
+        return video.json_data
+
     video.build_json()
+
     if not video.json_data:
         raise ValueError("failed to get metadata for " + youtube_id)
 
     video.check_subtitles()
+    url = video.json_data["vid_thumb_url"]
+    ThumbManager(item_id=video.youtube_id).download_video_thumb(url=url)
     video.upload_to_es()
+
     return video.json_data

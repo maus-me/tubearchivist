@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import Routes from '../configuration/routes/RouteList';
 import { useNavigate } from 'react-router-dom';
-import useColours from '../configuration/colours/useColours';
+import Colours from '../configuration/colours/Colours';
 import Button from '../components/Button';
 import signIn from '../api/actions/signIn';
 import loadAuth from '../api/loader/loadAuth';
+import LoadingIndicator from '../components/LoadingIndicator';
 
 const Login = () => {
-  useColours();
-
   const navigate = useNavigate();
 
   const [username, setUsername] = useState('');
@@ -76,6 +75,7 @@ const Login = () => {
   return (
     <>
       <title>TA | Welcome</title>
+      <Colours />
       <div className="boxed-content login-page">
         <img alt="tube-archivist-logo" />
         <h1>Tube Archivist</h1>
@@ -134,9 +134,9 @@ const Login = () => {
 
           {waitingForBackend && (
             <>
-              <div className="lds-ring" style={{ color: 'var(--accent-font-dark)' }}>
-                <div />
-              </div>
+              <p>
+                Waiting for backend <LoadingIndicator />
+              </p>
             </>
           )}
 

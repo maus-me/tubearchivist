@@ -38,11 +38,13 @@ import useIsAdmin from '../functions/useIsAdmin';
 import ToggleConfig from '../components/ToggleConfig';
 import { PlaylistType } from '../api/loader/loadPlaylistById';
 import { useAppSettingsStore } from '../stores/AppSettingsStore';
-import updateDownloadQueueStatusById from '../api/actions/updateDownloadQueueStatusById';
 import { FileSizeUnits } from '../api/actions/updateUserConfig';
 import { useUserConfigStore } from '../stores/UserConfigStore';
 import NotFound from './NotFound';
 import { ApiResponseType } from '../functions/APIClient';
+import VideoThumbnail from '../components/VideoThumbail';
+import { ViewStylesEnum, ViewStylesType } from '../configuration/constants/ViewStyle';
+import bitsToBytes from '../functions/bitsToBytes';
 
 const isInPlaylist = (videoId: string, playlist: PlaylistType) => {
   return playlist.playlist_entries.some(entry => {
@@ -106,7 +108,7 @@ const Video = () => {
   const { appSettingsConfig } = useAppSettingsStore();
   const { userConfig } = useUserConfigStore();
 
-  const [videoEnded, setVideoEnded] = useState(false);
+  const [seekToTimestamp, setSeekToTimestamp] = useState<number>();
   const [playlistAutoplay, setPlaylistAutoplay] = useState(
     localStorage.getItem('playlistAutoplay') === 'true',
   );
@@ -132,6 +134,10 @@ const Video = () => {
   const { data: videoPlaylistNavResponseData } = videoPlaylistNav ?? {};
   const { data: customPlaylistsResponseData } = customPlaylistsResponse ?? {};
   const { data: commentsResponseData } = commentsResponse ?? {};
+
+  const handleTimestampClick = (seconds: number) => {
+    setSeekToTimestamp(seconds);
+  };
 
   useEffect(() => {
     (async () => {
@@ -172,24 +178,6 @@ const Video = () => {
     localStorage.setItem('playlistIdForAutoplay', playlistIdForAutoplay || '');
   }, [playlistAutoplay, playlistIdForAutoplay]);
 
-  useEffect(() => {
-    if (videoEnded && playlistAutoplay) {
-      const playlist = videoPlaylistNavResponseData?.find(playlist => {
-        return playlist.playlist_meta.playlist_id === playlistIdForAutoplay;
-      });
-
-      if (playlist) {
-        const nextYoutubeId = playlist.playlist_next?.youtube_id;
-
-        if (nextYoutubeId) {
-          setVideoEnded(false);
-          navigate(Routes.Video(nextYoutubeId));
-        }
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoEnded, playlistAutoplay]);
-
   const errorMessage = videoResponseError?.error;
 
   if (errorMessage) {
@@ -220,13 +208,27 @@ const Video = () => {
 
       <VideoPlayer
         video={video}
+        appSettings={appSettingsConfig}
         sponsorBlock={sponsorBlock}
         autoplay={playlistAutoplay}
+        seekToTimestamp={seekToTimestamp}
+        setSeekToTimestamp={setSeekToTimestamp}
         onWatchStateChanged={() => {
           setRefreshVideoList(true);
         }}
         onVideoEnd={() => {
-          setVideoEnded(true);
+          if (!playlistAutoplay) {
+            return;
+          }
+
+          const playlist = videoPlaylistNavResponseData?.find(playlist => {
+            return playlist.playlist_meta.playlist_id === playlistIdForAutoplay;
+          });
+          const nextYoutubeId = playlist?.playlist_next?.youtube_id;
+
+          if (nextYoutubeId) {
+            navigate(Routes.Video(nextYoutubeId));
+          }
         }}
       />
 
@@ -277,7 +279,11 @@ const Video = () => {
               {video.active && (
                 <p>
                   Youtube:{' '}
-                  <a href={`https://www.youtube.com/watch?v=${video.youtube_id}`} target="_blank">
+                  <a
+                    href={`https://www.youtube.com/watch?v=${video.youtube_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
                     Active
                   </a>
                 </p>
@@ -329,7 +335,7 @@ const Video = () => {
                         label="Reindex"
                         title={`Reindex ${video.title}`}
                         onClick={async () => {
-                          await queueReindex(video.youtube_id, 'video');
+                          await queueReindex([video.youtube_id], 'video');
                           setReindex(true);
                         }}
                       />
@@ -372,8 +378,7 @@ const Video = () => {
                         label="Delete and Ignore"
                         className="danger-button"
                         onClick={async () => {
-                          await deleteVideo(videoId);
-                          await updateDownloadQueueStatusById(videoId, 'ignore-force');
+                          await deleteVideo(videoId, true);
                           navigate(Routes.Channel(video.channel.channel_id));
                         }}
                       />
@@ -455,7 +460,7 @@ const Video = () => {
                 return (
                   <p key={stream.index}>
                     {capitalizeFirstLetter(stream.type)}: {stream.codec}{' '}
-                    {humanFileSize(stream.bitrate, useSiUnits)}/s
+                    {humanFileSize(bitsToBytes(stream.bitrate), useSiUnits)}/s
                     {stream.width && (
                       <>
                         <span className="space-carrot">|</span> {stream.width}x{stream.height}
@@ -486,7 +491,7 @@ const Video = () => {
               id={descriptionExpanded ? 'text-expand-expanded' : 'text-expand'}
               className="description-text"
             >
-              <Linkify>{video.description}</Linkify>
+              <Linkify onTimestampClick={handleTimestampClick}>{video.description}</Linkify>
             </p>
 
             <Button
@@ -534,9 +539,8 @@ const Video = () => {
                       {playlistItem.playlist_previous && (
                         <>
                           <Link to={Routes.Video(playlistItem.playlist_previous.youtube_id)}>
-                            <img
-                              src={`${getApiUrl()}/${playlistItem.playlist_previous.vid_thumb}`}
-                              alt="previous thumbnail"
+                            <VideoThumbnail
+                              videoThumbUrl={playlistItem.playlist_previous.vid_thumb}
                             />
                           </Link>
                           <div className="playlist-desc">
@@ -564,10 +568,7 @@ const Video = () => {
                             </Link>
                           </div>
                           <Link to={Routes.Video(playlistItem.playlist_next.youtube_id)}>
-                            <img
-                              src={`${getApiUrl()}/${playlistItem.playlist_next.vid_thumb}`}
-                              alt="previous thumbnail"
-                            />
+                            <VideoThumbnail videoThumbUrl={playlistItem.playlist_next.vid_thumb} />
                           </Link>
                         </>
                       )}
@@ -584,8 +585,9 @@ const Video = () => {
           <div className="video-list grid grid-3" id="similar-videos">
             <VideoList
               videoList={similarVideosResponseData}
-              viewLayout="grid"
+              viewStyle={ViewStylesEnum.Grid as ViewStylesType}
               refreshVideoList={setRefreshVideoList}
+              allowInlinePlay={false}
             />
           </div>
         </div>
@@ -603,7 +605,7 @@ const Video = () => {
               {comments?.map(comment => {
                 return (
                   <Fragment key={comment.comment_id}>
-                    <CommentBox comment={comment} />
+                    <CommentBox comment={comment} onTimestampClick={handleTimestampClick} />
                   </Fragment>
                 );
               })}

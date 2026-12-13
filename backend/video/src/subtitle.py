@@ -7,12 +7,25 @@ functionality:
 
 import json
 import os
+import re
 from datetime import datetime
+from operator import itemgetter
+from typing import TypedDict
 
-import requests
 from common.src.env_settings import EnvironmentSettings
-from common.src.es_connect import ElasticWrap
-from common.src.helper import requests_headers
+from common.src.es_connect import ElasticWrap, IndexPaginate
+from common.src.helper import rand_sleep
+from download.src.yt_dlp_base import YtWrap
+from yt_dlp.utils import orderedSet_from_options
+
+
+class SubtitleCue(TypedDict):
+    """describe single subtitle queue"""
+
+    start: str
+    end: str
+    text: str
+    idx: int
 
 
 class YoutubeSubtitle:
@@ -35,134 +48,162 @@ class YoutubeSubtitle:
             # no subtitles
             return False
 
-        relevant_subtitles = []
-        for lang in self.languages:
-            user_sub = self._get_user_subtitles(lang)
-            if user_sub:
-                relevant_subtitles.append(user_sub)
-                continue
+        available_subtitles = self._get_all_subtitles("user")
+        if self.video.config["downloads"]["subtitle_source"] == "auto":
+            for lang, auto_cap in self._get_all_subtitles("auto").items():
+                if lang not in available_subtitles:
+                    available_subtitles[lang] = auto_cap
 
-            if self.video.config["downloads"]["subtitle_source"] == "auto":
-                auto_cap = self._get_auto_caption(lang)
-                if auto_cap:
-                    relevant_subtitles.append(auto_cap)
+        all_sub_langs = tuple(available_subtitles.keys())
+        relevant_subtitles = False
+        try:
+            relevant_subtitles = [
+                available_subtitles[lang]
+                for lang in orderedSet_from_options(
+                    self.languages, {"all": all_sub_langs}, use_regex=True
+                )
+            ]
+        except re.error as e:
+            raise ValueError(
+                f"wrong regex in subtitle config: {e.pattern}"
+            ) from e
 
         return relevant_subtitles
 
-    def _get_auto_caption(self, lang):
-        """get auto_caption subtitles"""
-        print(f"{self.video.youtube_id}-{lang}: get auto generated subtitles")
-        all_subtitles = self.video.youtube_meta.get("automatic_captions")
-
+    def _get_all_subtitles(self, source):
+        """get video subtitles or automatic captions"""
+        print(f"{self.video.youtube_id}: get {source} subtitles")
+        youtube_meta_keys = {"user": "subtitles", "auto": "automatic_captions"}
+        if not (youtube_meta_key := youtube_meta_keys.get(source, None)):
+            raise ValueError(f"unknown subtitles source: {source}")
+        all_subtitles = self.video.youtube_meta.get(youtube_meta_key)
         if not all_subtitles:
-            return False
+            return {}
 
-        video_media_url = self.video.json_data["media_url"]
-        media_url = video_media_url.replace(".mp4", f".{lang}.vtt")
-        all_formats = all_subtitles.get(lang)
-        if not all_formats:
-            return False
-
-        subtitle_json3 = [i for i in all_formats if i["ext"] == "json3"]
-        if not subtitle_json3:
-            print(f"{self.video.youtube_id}-{lang}: json3 not processed")
-            return False
-
-        subtitle = subtitle_json3[0]
-        subtitle.update(
-            {"lang": lang, "source": "auto", "media_url": media_url}
-        )
-
-        return subtitle
-
-    def _normalize_lang(self):
-        """normalize country specific language keys"""
-        all_subtitles = self.video.youtube_meta.get("subtitles")
-        if not all_subtitles:
-            return False
-
-        all_keys = list(all_subtitles.keys())
-        for key in all_keys:
-            lang = key.split("-")[0]
-            old = all_subtitles.pop(key)
+        candidate_subtitles = {}
+        for lang, all_formats in all_subtitles.items():
             if lang == "live_chat":
+                # not supported yet
                 continue
-            all_subtitles[lang] = old
 
-        return all_subtitles
+            media_url = self.get_media_url(lang)
+            if not all_formats:
+                # no subtitles found
+                continue
 
-    def _get_user_subtitles(self, lang):
-        """get subtitles uploaded from channel owner"""
-        print(f"{self.video.youtube_id}-{lang}: get user uploaded subtitles")
-        all_subtitles = self._normalize_lang()
-        if not all_subtitles:
-            return False
+            subtitle_json3 = [i for i in all_formats if i["ext"] == "json3"]
+            if not subtitle_json3:
+                print(f"{self.video.youtube_id}-{lang}: json3 not processed")
+                continue
 
+            subtitle = subtitle_json3[0]
+            subtitle.update(
+                {"lang": lang, "source": source, "media_url": media_url}
+            )
+            candidate_subtitles[lang] = subtitle
+
+        return candidate_subtitles
+
+    def get_media_url(self, lang: str) -> str:
+        """get media url"""
         video_media_url = self.video.json_data["media_url"]
         media_url = video_media_url.replace(".mp4", f".{lang}.vtt")
-        all_formats = all_subtitles.get(lang)
-        if not all_formats:
-            # no user subtitles found
-            return False
+        return media_url
 
-        subtitle = [i for i in all_formats if i["ext"] == "json3"][0]
-        subtitle.update(
-            {"lang": lang, "source": "user", "media_url": media_url}
-        )
-
-        return subtitle
+    def get_es_subtitles(self) -> list[dict]:
+        """get subtitles from elastic"""
+        data = {
+            "query": {"term": {"youtube_id": {"value": self.video.youtube_id}}}
+        }
+        response = IndexPaginate("ta_subtitle", data).get_results()
+        return response
 
     def download_subtitles(self, relevant_subtitles):
         """download subtitle files to archive"""
+        subtitle_list = ", ".join(map(itemgetter("lang"), relevant_subtitles))
+        print(
+            f"{self.video.youtube_id}: downloading subtitles: {subtitle_list}"
+        )
         videos_base = EnvironmentSettings.MEDIA_DIR
         indexed = []
         for subtitle in relevant_subtitles:
             dest_path = os.path.join(videos_base, subtitle["media_url"])
             source = subtitle["source"]
             lang = subtitle.get("lang")
-            response = requests.get(
-                subtitle["url"], headers=requests_headers(), timeout=30
-            )
-            if not response.ok:
-                print(f"{self.video.youtube_id}: failed to download subtitle")
-                print(response.text)
+
+            response_text = self._make_request(subtitle["url"], lang)
+            if not response_text:
                 continue
 
-            if not response.text:
-                print(f"{self.video.youtube_id}: skip empty subtitle")
-                continue
-
-            parser = SubtitleParser(response.text, lang, source)
+            parser = SubtitleParser(response_text, lang, source)
             parser.process()
-            if not parser.all_cues:
+            if not any(cue["text"].strip() for cue in parser.all_cues):
+                rand_sleep(self.video.config)
                 continue
 
             subtitle_str = parser.get_subtitle_str()
-            self._write_subtitle_file(dest_path, subtitle_str)
+            self.write_subtitle_file(dest_path, subtitle_str)
             if self.video.config["downloads"]["subtitle_index"]:
-                query_str = parser.create_bulk_import(self.video, source)
-                self._index_subtitle(query_str)
+                documents = parser.create_documents(self.video, source)
+                if any(doc["subtitle_line"].strip() for doc in documents):
+                    # only proceed if actually anything to write
+                    query_str = parser.create_bulk_import(documents)
+                    self.delete_single_indexed(lang=lang)
+                    self.index_subtitle(query_str)
 
-            indexed.append(subtitle)
+            indexed.append(
+                {
+                    "ext": "json3",
+                    "name": subtitle["name"],
+                    "source": subtitle["source"],
+                    "lang": subtitle["lang"],
+                    "media_url": subtitle["media_url"],
+                    "url": subtitle["url"],
+                }
+            )
+            rand_sleep(self.video.config)
 
         return indexed
 
-    def _write_subtitle_file(self, dest_path, subtitle_str):
+    def _make_request(self, url: str, lang: str | None) -> str | None:
+        """make the request"""
+        response, err = YtWrap({}, config=self.video.config).fetch_text(url)
+
+        subtitle_key = f"{self.video.youtube_id}-{lang}"
+        if not response:
+            print(f"{subtitle_key}: failed to fetch subtitle: {err}")
+            rand_sleep(self.video.config)
+            return None
+
+        return response
+
+    def write_subtitle_file(self, dest_path, subtitle_str):
         """write subtitle file to disk"""
         # create folder here for first video of channel
         os.makedirs(os.path.split(dest_path)[0], exist_ok=True)
         with open(dest_path, "w", encoding="utf-8") as subfile:
             subfile.write(subtitle_str)
 
-        host_uid = EnvironmentSettings.HOST_UID
-        host_gid = EnvironmentSettings.HOST_GID
-        if host_uid and host_gid:
-            os.chown(dest_path, host_uid, host_gid)
-
     @staticmethod
-    def _index_subtitle(query_str):
+    def index_subtitle(query_str):
         """send subtitle to es for indexing"""
         _, _ = ElasticWrap("_bulk").post(data=query_str, ndjson=True)
+
+    def delete_single_indexed(self, lang: str) -> None:
+        """delete single indexed lang, before reindexing"""
+        youtube_id = self.video.youtube_id
+        data = {
+            "query": {
+                "bool": {
+                    "must": [
+                        {"term": {"youtube_id": {"value": youtube_id}}},
+                        {"term": {"subtitle_lang": {"value": lang}}},
+                    ]
+                }
+            }
+        }
+        path = "ta_subtitle/_delete_by_query?refresh=true"
+        _, _ = ElasticWrap(path).post(data=data)
 
     def delete(self, subtitles=False):
         """delete subtitles from index and filesystem"""
@@ -192,15 +233,14 @@ class YoutubeSubtitle:
 class SubtitleParser:
     """parse subtitle str from youtube"""
 
-    def __init__(self, subtitle_str, lang, source):
+    def __init__(self, subtitle_str: str, lang: str, source: str) -> None:
         self.subtitle_raw = json.loads(subtitle_str)
         self.lang = lang
         self.source = source
-        self.all_cues = False
+        self.all_cues: list[SubtitleCue] = []
 
-    def process(self):
+    def process(self) -> None:
         """extract relevant que data"""
-        self.all_cues = []
         all_events = self.subtitle_raw.get("events")
 
         if not all_events:
@@ -215,12 +255,12 @@ class SubtitleParser:
                 print(f"skipping subtitle event without content: {event}")
                 continue
 
-            cue = {
-                "start": self._ms_conv(event["tStartMs"]),
-                "end": self._ms_conv(event["tStartMs"] + event["dDurationMs"]),
-                "text": "".join([i.get("utf8") for i in event["segs"]]),
-                "idx": idx + 1,
-            }
+            cue = SubtitleCue(
+                start=self._ms_conv(event["tStartMs"]),
+                end=self._ms_conv(event["tStartMs"] + event["dDurationMs"]),
+                text="".join([i.get("utf8") for i in event["segs"]]),
+                idx=idx + 1,
+            )
             self.all_cues.append(cue)
 
     @staticmethod
@@ -274,9 +314,8 @@ class SubtitleParser:
 
         return subtitle_str
 
-    def create_bulk_import(self, video, source):
+    def create_bulk_import(self, documents):
         """subtitle lines for es import"""
-        documents = self._create_documents(video, source)
         bulk_list = []
 
         for document in documents:
@@ -290,18 +329,18 @@ class SubtitleParser:
 
         return query_str
 
-    def _create_documents(self, video, source):
+    def create_documents(self, video, source):
         """process documents"""
         documents = self._chunk_list(video.youtube_id)
         channel = video.json_data.get("channel")
         meta_dict = {
-            "youtube_id": video.youtube_id,
-            "title": video.json_data.get("title"),
             "subtitle_channel": channel.get("channel_name"),
             "subtitle_channel_id": channel.get("channel_id"),
-            "subtitle_last_refresh": int(datetime.now().timestamp()),
             "subtitle_lang": self.lang,
+            "subtitle_last_refresh": int(datetime.now().timestamp()),
             "subtitle_source": source,
+            "title": video.json_data.get("title"),
+            "youtube_id": video.youtube_id,
         }
 
         _ = [i.update(meta_dict) for i in documents]
@@ -326,10 +365,13 @@ class SubtitleParser:
                 }
 
             chunk["subtitle_fragment_id"] = f"{youtube_id}-{self.lang}-{idx}"
+            chunk["subtitle_end"] = cue.get("end")
 
             if cue["idx"] % 5 == 0:
-                chunk["subtitle_end"] = cue.get("end")
                 chunk_list.append(chunk)
                 chunk = {}
+
+        if chunk:
+            chunk_list.append(chunk)
 
         return chunk_list
